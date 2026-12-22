@@ -1576,6 +1576,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         | _, "op_UnaryNegation", [ a ] -> ops.Negate(m, shape 0, a)
         | _, ("op_UnaryPlus" | "op_Identity"), [ a ] -> a
         | _, "not", [ a ] -> isZero a
+        | _, "op_Append", [ a; b ] -> this.Library("ListModule", "append", [ destListTy g types[0] ], [ a; b ])
         | _, "op_Equality", [ a; b ] -> ops.Equal(m, types[0], a, b)
         | _, "op_Inequality", [ a; b ] -> isZero (ops.Equal(m, types[0], a, b))
         | _, ("op_LessThan" | "op_GreaterThan" | "op_LessThanOrEqual" | "op_GreaterThanOrEqual"), [ a; b ] ->
@@ -2326,26 +2327,28 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             | Some(items, convert) -> items, (fun () -> convert (this.Expr(env, source)))
             | None -> sourceType, (fun () -> this.Expr(env, source))
 
+        // a range of int32 with a step known to be non-zero is a counting loop; any other is a sequence
+        let constantStep (bounds: Expr list) =
+            match bounds with
+            | [ _; _ ] -> ValueSome 1
+            | [ _; step; _ ] ->
+                match strip step with
+                | Expr.Const(Const.Int32 step, _, _) when step <> 0 -> ValueSome step
+                | _ -> ValueNone
+            | _ -> ValueNone
+
         match stripCoerce source with
-        | Expr.App(f, _, _, bounds, m) when
+        | Expr.App(f, _, _, bounds, _) when
             (match strip f with
              | Expr.Val(vref, _, _) -> vref.LogicalName = "op_Range" || vref.LogicalName = "op_RangeStep"
              | _ -> false)
             && typeEquiv g x.Type g.int32_ty
+            && (constantStep bounds).IsSome
             ->
-            match bounds with
-            | [ start; finish ] ->
-                let start = this.Expr(env, start)
-                let finish = this.Expr(env, finish)
-                this.Count(name, start, finish, 1, true, this.Expr(inner, body))
-            | [ start; step; finish ] ->
-                match strip step with
-                | Expr.Const(Const.Int32 step, _, _) when step <> 0 ->
-                    let start = this.Expr(env, start)
-                    let finish = this.Expr(env, finish)
-                    this.Count(name, start, finish, step, step > 0, this.Expr(inner, body))
-                | _ -> unsupported m "a range whose step is not a constant"
-            | _ -> unsupported m "this range"
+            let step = (constantStep bounds).Value
+            let start = this.Expr(env, List.head bounds)
+            let finish = this.Expr(env, List.last bounds)
+            this.Count(name, start, finish, step, step > 0, this.Expr(inner, body))
         | _ when isListTy g sourceType ->
             let union =
                 match layout.Shape sourceType with
@@ -2516,6 +2519,15 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                 unsupported m "an array literal longer than 10000 elements"
 
             WExpr.ArrayNewFixed(ty, values (), WType.Ref(ty, true))
+        | (TOp.Bytes _ | TOp.UInt16s _), [] ->
+            let element, items =
+                match op with
+                | TOp.Bytes bytes -> g.byte_ty, [ for b in bytes -> i32 (int b) ]
+                | TOp.UInt16s units -> g.uint16_ty, [ for u in units -> i32 (int u) ]
+                | _ -> failwith "unreachable"
+
+            let ty = layout.ArrayTypeOf(layout.WType element)
+            WExpr.ArrayNewFixed(ty, items, WType.Ref(ty, true))
         | TOp.While _, [ Thunk(_, condition); Thunk(_, body) ] ->
             this.Loop((fun () -> value condition), [ value body ])
         | TOp.IntegerForLoop(_, _, style), [ Thunk(_, start); Thunk(_, finish); Thunk(i, body) ] ->
@@ -2759,6 +2771,25 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         | _, "Invoke", _ when (layout.DelegateTy types.Head).IsSome ->
             this.ApplyClosure(notTail env, values.Head, (layout.DelegateTy types.Head).Value, arguments.Tail)
         | "System.Object", "Equals", [ a; b ] -> ops.Equal(m, types.Head, a, b)
+        | "System.Object", "ReferenceEquals", [ _; _ ] ->
+            // the values themselves, not what their coercion to `obj` would wrap them in
+            let values = [ for e in arguments -> this.Expr(inner, this.Unboxed e) ]
+            let a, b = values[0], values[1]
+
+            match exprWType a, exprWType b with
+            | WType.Ref _, WType.Ref _ -> compare WCompareOp.RefEq a b
+            // a number is boxed anew each time, so it is never the same object as anything
+            | _ -> andThen [ effect a; effect b ] (i32 0)
+        | "System.Numerics.BitOperations", ("LeadingZeroCount" | "TrailingZeroCount" | "PopCount"), [ x ] ->
+            let count =
+                match method.Name with
+                | "LeadingZeroCount" -> WUnaryOp.Clz
+                | "TrailingZeroCount" -> WUnaryOp.Ctz
+                | _ -> WUnaryOp.Popcnt
+
+            match exprWType x with
+            | WType.I64 -> WExpr.Unary(WUnaryOp.WrapI64, WExpr.Unary(count, x, WType.I64), WType.I32)
+            | _ -> WExpr.Unary(count, x, WType.I32)
         | _, _, instance :: arguments when
             method.CallingConv.IsInstance
             && (isInterfaceTy g types.Head || owner = "System.IDisposable")
