@@ -34,18 +34,21 @@ run_wasm() {
     esac
 }
 
+# a case is a file, or a directory of files compiled in the order of their names
 cases=("$@")
-[ ${#cases[@]} -eq 0 ] && cases=("$here"/cases/*.fs)
+[ ${#cases[@]} -eq 0 ] && cases=("$here"/cases/*)
 passed=0
 failed=0
 
-for source in "${cases[@]}"; do
-    name=$(basename "$source" .fs)
+for case in "${cases[@]}"; do
+    name=$(basename "$case" .fs)
+    sources=("$case")
+    [ -d "$case" ] && sources=("$case"/*.fs)
     problem=
 
-    if ! "$dotnet" "$fsc" "@$out/fsc.rsp" "$source" -o:"$out/$name.dll" >"$out/$name.fsc" 2>&1; then
+    if ! "$dotnet" "$fsc" "@$out/fsc.rsp" "${sources[@]}" -o:"$out/$name.dll" >"$out/$name.fsc" 2>&1; then
         problem="fsc: $(grep -m3 error "$out/$name.fsc")"
-    elif ! "$dotnet" "$fsz" build "$source" -o "$out/$name.wasm" >"$out/$name.fsz" 2>&1; then
+    elif ! "$dotnet" "$fsz" build "${sources[@]}" -o "$out/$name.wasm" >"$out/$name.fsz" 2>&1; then
         problem="fsz: $(head -3 "$out/$name.fsz")"
     else
         echo "$config" >"$out/$name.runtimeconfig.json"

@@ -5,6 +5,31 @@ namespace FSharp.Zero.Prelude
 module Operators =
     let op_ComposeRight (f: 'a -> 'b) (g: 'b -> 'c) (x: 'a) : 'c = g (f x)
     let op_ComposeLeft (g: 'b -> 'c) (f: 'a -> 'b) (x: 'a) : 'c = g (f x)
+    let seq (source: Sequence<'a>) = source
+
+    /// `[ a .. b ]`; stops at `b` without computing its successor, which may not exist
+    let op_Range (first: 'a) (last: 'a) =
+        SeqModuleCore.range first last
+
+    let inline op_RangeStep (first: ^T) (step: ^T) (last: ^T) : Sequence< ^T > =
+        let zero = Wasm.zero< ^T > ()
+        if step = zero then invalidArg "step" "The step of a range cannot be zero."
+
+        Sequences.make (fun () ->
+            let current = ref first
+            let ended = ref (if zero < step then last < first else first < last)
+
+            fun () ->
+                if ended.Value then
+                    None
+                else
+                    let x = current.Value
+                    let next = x + step
+                    // past the end, or wrapped around the type's limit
+                    ended.Value <- (if zero < step then last < next || next < x else next < last || x < next)
+                    current.Value <- next
+                    Some x)
+
     let (|Failure|_|) (error: exn) = if Wasm.exceptionKind error = 0 then Some error.Message else None
 
     let inline pown (x: ^T) (n: int) =

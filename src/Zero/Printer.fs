@@ -89,6 +89,8 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
     /// `%A`
     member this.Pretty(m: range, ty: TType, value: WExpr) : WExpr =
         match layout.Shape ty with
+        | Shape.Record(_, [ element ]) when layout.IsSeq ty ->
+            host.Call "seqLayout" [ element ] [ this.Each(m, element); value ]
         | _ when typeEquiv g ty g.char_ty -> call "character" [ value ]
         | _ when typeEquiv g ty g.bool_ty -> WExpr.If(value, ir.Literal "true", ir.Literal "false", text)
         | Shape.String -> call "quoted" [ value ]

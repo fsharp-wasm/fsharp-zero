@@ -18,6 +18,8 @@ let create (count: int) (value: 'a) = init count (fun _ -> value)
 let empty'<'a> () = Array.zeroCreate<'a> 0
 let singleton (value: 'a) = create 1 value
 let isEmpty (array: 'a[]) = array.Length = 0
+let ofSeq (source: Sequence<'a>) = Sequences.toArray source
+let toSeq (array: 'a[]) = Sequences.ofArray array
 
 let blit (source: 'a[]) (sourceIndex: int) (target: 'a[]) (targetIndex: int) (count: int) =
     if sourceIndex < targetIndex then
@@ -129,6 +131,38 @@ let sortInPlace (array: 'a[]) =
     blit sorted 0 array 0 array.Length
 
 let distinct (array: 'a[]) = ofList (ListModule.distinct (toList array))
+
+let groupBy (key: 'a -> 'k) (array: 'a[]) =
+    ofList (ListModule.map (fun (k, items) -> k, ofList items) (ListModule.groupBy key (toList array)))
+
+let countBy (key: 'a -> 'k) (array: 'a[]) = ofList (ListModule.countBy key (toList array))
+let tryHead (array: 'a[]) = if array.Length = 0 then None else Some array.[0]
+let head (array: 'a[]) = if array.Length = 0 then empty () else array.[0]
+let tryLast (array: 'a[]) = if array.Length = 0 then None else Some array.[array.Length - 1]
+let last (array: 'a[]) = if array.Length = 0 then empty () else array.[array.Length - 1]
+let tryItem (index: int) (array: 'a[]) = if index < 0 || index >= array.Length then None else Some array.[index]
+let tail (array: 'a[]) = if array.Length = 0 then empty () else sub array 1 (array.Length - 1)
+let skip (count: int) (array: 'a[]) = ofList (ListModule.skip count (toList array))
+let take (count: int) (array: 'a[]) = ofList (ListModule.take count (toList array))
+let truncate (count: int) (array: 'a[]) = ofList (ListModule.truncate count (toList array))
+let scan (f: 's -> 'a -> 's) (state: 's) (array: 'a[]) = ofList (ListModule.scan f state (toList array))
+let pairwise (array: 'a[]) = ofList (ListModule.pairwise (toList array))
+let map2 (f: 'a -> 'b -> 'c) (first: 'a[]) (second: 'b[]) =
+    if first.Length <> second.Length then invalidArg "array2" "The arrays have different lengths."
+    init first.Length (fun i -> f first.[i] second.[i])
+
+let distinctBy (key: 'a -> 'k) (array: 'a[]) = ofList (ListModule.distinctBy key (toList array))
+let maxBy (key: 'a -> 'k) (array: 'a[]) = reduce (fun a b -> if key a < key b then b else a) array
+let minBy (key: 'a -> 'k) (array: 'a[]) = reduce (fun a b -> if key b < key a then b else a) array
+let tryPick (f: 'a -> 'b option) (array: 'a[]) = ListModule.tryPick f (toList array)
+let pick (f: 'a -> 'b option) (array: 'a[]) = ListModule.pick f (toList array)
+let reduceBack (f: 'a -> 'a -> 'a) (array: 'a[]) =
+    let mutable acc = last array
+
+    for i in array.Length - 2 .. -1 .. 0 do
+        acc <- f array.[i] acc
+
+    acc
 
 let max (array: 'a[]) = reduce (fun a b -> if a < b then b else a) array
 let min (array: 'a[]) = reduce (fun a b -> if a < b then a else b) array

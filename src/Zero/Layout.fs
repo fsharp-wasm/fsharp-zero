@@ -72,6 +72,7 @@ let private primitives =
         "System.Collections.Generic.KeyNotFoundException", Shape.Exception
         "System.DivideByZeroException", Shape.Exception
         "System.InvalidCastException", Shape.Exception
+        "System.StringSplitOptions", Shape.Int32(32, true)
         "System.Object", Shape.Opaque
         "Microsoft.FSharp.Core.Unit", Shape.Int32(0, false)
     ]
@@ -105,7 +106,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
     let types = ResizeArray<WTypeDeclEntry>()
     let memo = Dictionary<string, int>()
     let unions = Dictionary<string, UnionLayout>()
-    let exceptionKinds = Dictionary<Stamp, int>()
+    let exceptionKinds = Dictionary<string, int>()
 
     let add name definition =
         types.Add { Name = $"{name}_{types.Count}"; Def = definition }
@@ -132,6 +133,12 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         memo["array:i32"] <- 1
 
     member _.Types = List.ofSeq types
+
+    /// whether F# sees the type as `seq<'T>`, whatever stands for it here
+    member _.IsSeq(ty: TType) =
+        match stripTyEqns g ty with
+        | TType_app(tcref, [ _ ], _) -> fullName tcref = "System.Collections.Generic.IEnumerable`1"
+        | _ -> false
 
     member this.Shape(ty: TType) : Shape =
         match stripTyEqnsAndMeasureEqns g ty with
@@ -171,10 +178,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | Shape.Function(domain, codomain) -> $"({this.Key domain}>{this.Key codomain})"
         | Shape.Record(tcref, args)
         | Shape.Union(tcref, args) ->
-            if args.IsEmpty then
-                $"{tcref.LogicalName}@{tcref.Stamp}"
-            else
-                $"{tcref.LogicalName}@{tcref.Stamp}<{this.Keys args}>"
+            // by name: each file sees the types of other files as its own copy
+            if args.IsEmpty then fullName tcref else $"{fullName tcref}<{this.Keys args}>"
         | Shape.Exception -> "exn"
         | Shape.Object(tcref, args) ->
             if args.IsEmpty then fullName tcref else $"{fullName tcref}<{this.Keys args}>"
@@ -216,12 +221,12 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
     /// The kind that tells the values of one F# exception from all others.  The struct type cannot: WebAssembly GC
     /// identifies types of the same structure, so two exceptions with the same fields are one type to `ref.test`.
     member _.ExceptionKind(tcref: TyconRef) : int =
-        match exceptionKinds.TryGetValue tcref.Stamp with
+        match exceptionKinds.TryGetValue(fullName tcref) with
         | true, kind -> kind
         | _ ->
             // the kinds below are those of the .NET exception types
             let kind = 16 + exceptionKinds.Count
-            exceptionKinds[tcref.Stamp] <- kind
+            exceptionKinds[fullName tcref] <- kind
             kind
 
     /// an F# exception: the base and its own fields
@@ -229,7 +234,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         let fields = [ for f in tcref.TrueInstanceFieldsAsList -> this.WType f.FormalType ]
 
         let index =
-            getOrAdd $"exn:{tcref.Stamp}" tcref.LogicalName (fun () ->
+            getOrAdd $"exn:{fullName tcref}" tcref.LogicalName (fun () ->
                 let own = [ for i, ty in List.indexed fields -> field $"_{i}" ty false ]
 
                 WTypeDef.Struct(

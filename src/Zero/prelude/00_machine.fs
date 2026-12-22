@@ -26,3 +26,6 @@ let zero<'T> () : 'T = instruction ()
 /// the kind of an exception, and the construction of the one kind F# code cannot name without System types
 let exceptionKind (error: exn) : int = instruction ()
 let keyNotFound<'T> (message: string) : 'T = instruction ()
+
+/// the value one above, for the types `..` counts in steps of one
+let successor<'T> (value: 'T) : 'T = instruction ()

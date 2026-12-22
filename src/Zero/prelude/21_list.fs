@@ -35,6 +35,8 @@ let append (first: 'a list) (second: 'a list) =
     result
 
 let singleton (value: 'a) = [ value ]
+let ofSeq (source: Sequence<'a>) = Sequences.toList source
+let toSeq (list: 'a list) = Sequences.ofList list
 
 let map (f: 'a -> 'b) (list: 'a list) =
     let mutable result = []

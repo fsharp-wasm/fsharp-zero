@@ -52,6 +52,12 @@ let array (show: 'a -> string) (items: 'a[]) : string =
     let size = if count > shown then shown + 1 else count
     sequence "[|" "; " (ArrayModule.init size (fun i -> if i = shown then "..." else show items.[i])) "|]"
 
+let seqLayout (show: 'a -> string) (items: Sequence<'a>) : string =
+    let taken = SeqModule.toList (SeqModule.truncate (shown + 1) items)
+    let texts = ListModule.map show (ListModule.truncate shown taken)
+    let texts = if ListModule.length taken > shown then ListModule.append texts [ "..." ] else texts
+    sequence "seq [" "; " (ListModule.toArray texts) "]"
+
 /// `{ Name = value`, one field a line
 let record (names: string[]) (values: string[]) : string =
     let mutable result = "{ "

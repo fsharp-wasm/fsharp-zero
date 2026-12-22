@@ -1,0 +1,312 @@
+/// FSharp.Core's `String` functions, its slices, and the members of .NET's `String` and `Char` that F# code uses.
+/// A method of .NET is found as `Name_signature` (c char, s string, i int, a char[], S string[]).
+/// Case mapping covers ASCII, Latin-1, Greek and Cyrillic; other letters are left as they are.
+namespace FSharp.Zero.Prelude
+
+module StringModule =
+    let length (text: string) = if isNull text then 0 else text.Length
+    let private chars (text: string) = if isNull text then Array.zeroCreate<char> 0 else Wasm.asChars text
+
+    let concat (separator: string) (strings: Sequence<string>) =
+        let parts = Sequences.toArray strings
+
+        if parts.Length = 0 then
+            ""
+        else
+            Runtime.concatAll (
+                ArrayModule.init (2 * parts.Length - 1) (fun i -> if i % 2 = 0 then parts.[i / 2] else separator)
+            )
+
+    let init (count: int) (f: int -> string) =
+        if count < 0 then invalidArg "count" "The input must be non-negative."
+        Runtime.concatAll (ArrayModule.init count f)
+
+    let replicate (count: int) (text: string) = init count (fun _ -> text)
+
+    let map (f: char -> char) (text: string) =
+        Wasm.asString (ArrayModule.map f (chars text))
+
+    let mapi (f: int -> char -> char) (text: string) =
+        Wasm.asString (ArrayModule.mapi f (chars text))
+
+    let filter (f: char -> bool) (text: string) =
+        Wasm.asString (ArrayModule.filter f (chars text))
+
+    let collect (f: char -> string) (text: string) =
+        Runtime.concatAll (ArrayModule.map f (chars text))
+
+    let iter (f: char -> unit) (text: string) = ArrayModule.iter f (chars text)
+    let iteri (f: int -> char -> unit) (text: string) = ArrayModule.iteri f (chars text)
+    let exists (f: char -> bool) (text: string) = ArrayModule.exists f (chars text)
+    let forall (f: char -> bool) (text: string) = ArrayModule.forall f (chars text)
+
+module Chars =
+    let IsDigit_c (c: char) = c >= '0' && c <= '9'
+    let IsWhiteSpace_c (c: char) = c = ' ' || (c >= '\t' && c <= '\r') || c = '\u0085' || c = '\u00a0' || c = '\u2028' || c = '\u2029'
+
+    let ToUpper_c (c: char) =
+        let n = int c
+
+        if (n >= 97 && n <= 122) || (n >= 224 && n <= 254 && n <> 247) || (n >= 945 && n <= 971 && n <> 962) || (n >= 1072 && n <= 1103) then
+            char (n - 32)
+        elif n = 962 then char 931
+        elif n >= 1104 && n <= 1119 then char (n - 80)
+        elif n = 255 then char 376
+        else c
+
+    let ToLower_c (c: char) =
+        let n = int c
+
+        if (n >= 65 && n <= 90) || (n >= 192 && n <= 222 && n <> 215) || (n >= 913 && n <= 939 && n <> 930) || (n >= 1040 && n <= 1071) then
+            char (n + 32)
+        elif n >= 1024 && n <= 1039 then char (n + 80)
+        elif n = 376 then char 255
+        else c
+
+    let ToUpperInvariant_c (c: char) = ToUpper_c c
+    let ToLowerInvariant_c (c: char) = ToLower_c c
+    let IsUpper_c (c: char) = ToLower_c c <> c
+    let IsLower_c (c: char) = ToUpper_c c <> c
+    let IsLetter_c (c: char) = IsUpper_c c || IsLower_c c || c = 'ß' || c = 'ª' || c = 'º' || c = 'µ'
+    let IsLetterOrDigit_c (c: char) = IsLetter_c c || IsDigit_c c
+
+module Strings =
+    let private outOfRange (name: string) =
+        invalidArg name "Index was out of range. Must be non-negative and less than the size of the collection."
+
+    let Substring_ii (text: string) (start: int) (count: int) =
+        if start < 0 || start > text.Length then outOfRange "startIndex"
+        if count < 0 || count > text.Length - start then outOfRange "length"
+        Runtime.substring text start count
+
+    let Substring_i (text: string) (start: int) = Substring_ii text start (text.Length - start)
+
+    let private matchesAt (text: string) (part: string) (at: int) =
+        let mutable i = 0
+
+        while i < part.Length && text.[at + i] = part.[i] do
+            i <- i + 1
+
+        i = part.Length
+
+    let IndexOf_ci (text: string) (c: char) (from: int) =
+        let mutable i = from
+
+        while i < text.Length && text.[i] <> c do
+            i <- i + 1
+
+        if i < text.Length then i else -1
+
+    let IndexOf_c (text: string) (c: char) = IndexOf_ci text c 0
+
+    let IndexOf_si (text: string) (part: string) (from: int) =
+        let mutable i = from
+        let mutable found = -1
+
+        while found < 0 && i <= text.Length - part.Length do
+            if matchesAt text part i then found <- i
+            i <- i + 1
+
+        found
+
+    let IndexOf_s (text: string) (part: string) = IndexOf_si text part 0
+
+    let LastIndexOf_c (text: string) (c: char) =
+        let mutable i = text.Length - 1
+
+        while i >= 0 && text.[i] <> c do
+            i <- i - 1
+
+        i
+
+    let LastIndexOf_s (text: string) (part: string) =
+        let mutable i = text.Length - part.Length
+
+        while i >= 0 && not (matchesAt text part i) do
+            i <- i - 1
+
+        if i < 0 then -1 else i
+
+    let Contains_s (text: string) (part: string) = IndexOf_s text part >= 0
+    let Contains_c (text: string) (c: char) = IndexOf_c text c >= 0
+    let StartsWith_s (text: string) (part: string) = part.Length <= text.Length && matchesAt text part 0
+
+    let EndsWith_s (text: string) (part: string) =
+        part.Length <= text.Length && matchesAt text part (text.Length - part.Length)
+
+    let StartsWith_c (text: string) (c: char) = text.Length > 0 && text.[0] = c
+    let EndsWith_c (text: string) (c: char) = text.Length > 0 && text.[text.Length - 1] = c
+
+    /// splits where `separatorAt` finds a separator, returning its length
+    let private split (text: string) (separatorAt: int -> int) (removeEmpty: bool) : string[] =
+        let mutable parts: string list = []
+        let mutable start = 0
+        let mutable i = 0
+
+        let add (finish: int) =
+            if not removeEmpty || finish > start then
+                parts <- Runtime.substring text start (finish - start) :: parts
+
+        while i < text.Length do
+            let width = separatorAt i
+
+            if width > 0 then
+                add i
+                i <- i + width
+                start <- i
+            else
+                i <- i + 1
+
+        add text.Length
+        ListModule.toArray (ListModule.rev parts)
+
+    let private isAnyOf (separators: char[]) (c: char) =
+        if isNull separators || separators.Length = 0 then Chars.IsWhiteSpace_c c
+        else ArrayModule.contains c separators
+
+    let Split_a (text: string) (separators: char[]) =
+        split text (fun i -> if isAnyOf separators text.[i] then 1 else 0) false
+
+    /// options: 1 removes empty entries, 2 trims them (not supported)
+    let Split_ai (text: string) (separators: char[]) (options: int) =
+        split text (fun i -> if isAnyOf separators text.[i] then 1 else 0) (options % 2 = 1)
+
+    let Split_c (text: string) (c: char) =
+        split text (fun i -> if text.[i] = c then 1 else 0) false
+
+    let Split_ci (text: string) (c: char) (options: int) =
+        split text (fun i -> if text.[i] = c then 1 else 0) (options % 2 = 1)
+
+    let Split_Si (text: string) (separators: string[]) (options: int) =
+        let separatorAt i =
+            match
+                ArrayModule.tryFind
+                    (fun (s: string) -> s.Length > 0 && i + s.Length <= text.Length && matchesAt text s i)
+                    separators
+            with
+            | Some s -> s.Length
+            | None -> 0
+
+        split text separatorAt (options % 2 = 1)
+
+    let private trim (text: string) (strip: char -> bool) (leading: bool) (trailing: bool) =
+        let mutable first = 0
+        let mutable last = text.Length - 1
+
+        if leading then
+            while first <= last && strip text.[first] do
+                first <- first + 1
+
+        if trailing then
+            while last >= first && strip text.[last] do
+                last <- last - 1
+
+        Runtime.substring text first (last - first + 1)
+
+    let Trim_ (text: string) = trim text Chars.IsWhiteSpace_c true true
+    let TrimStart_ (text: string) = trim text Chars.IsWhiteSpace_c true false
+    let TrimEnd_ (text: string) = trim text Chars.IsWhiteSpace_c false true
+    let Trim_a (text: string) (set: char[]) = trim text (isAnyOf set) true true
+    let TrimStart_a (text: string) (set: char[]) = trim text (isAnyOf set) true false
+    let TrimEnd_a (text: string) (set: char[]) = trim text (isAnyOf set) false true
+    let Trim_c (text: string) (c: char) = trim text (fun x -> x = c) true true
+    let TrimStart_c (text: string) (c: char) = trim text (fun x -> x = c) true false
+    let TrimEnd_c (text: string) (c: char) = trim text (fun x -> x = c) false true
+    let ToUpper_ (text: string) = StringModule.map Chars.ToUpper_c text
+    let ToLower_ (text: string) = StringModule.map Chars.ToLower_c text
+    let ToUpperInvariant_ (text: string) = ToUpper_ text
+    let ToLowerInvariant_ (text: string) = ToLower_ text
+    let ToCharArray_ (text: string) = ArrayModule.copy (Wasm.asChars text)
+
+    let Replace_cc (text: string) (before: char) (after: char) =
+        StringModule.map (fun c -> if c = before then after else c) text
+
+    let Replace_ss (text: string) (before: string) (after: string) =
+        if before.Length = 0 then invalidArg "oldValue" "String cannot be of zero length."
+        let pieces = split text (fun i -> if i + before.Length <= text.Length && matchesAt text before i then before.Length else 0) false
+        StringModule.concat (if isNull after then "" else after) (Sequences.ofArray pieces)
+
+    let PadLeft_ic (text: string) (width: int) (c: char) =
+        Runtime.concat (Runtime.repeat c (width - text.Length)) text
+
+    let PadRight_ic (text: string) (width: int) (c: char) =
+        Runtime.concat text (Runtime.repeat c (width - text.Length))
+
+    let PadLeft_i (text: string) (width: int) = PadLeft_ic text width ' '
+    let PadRight_i (text: string) (width: int) = PadRight_ic text width ' '
+
+    let Remove_ii (text: string) (start: int) (count: int) =
+        if start < 0 || start > text.Length then outOfRange "startIndex"
+        if count < 0 || count > text.Length - start then outOfRange "count"
+        Runtime.concat (Runtime.substring text 0 start) (Substring_i text (start + count))
+
+    let Remove_i (text: string) (start: int) = Remove_ii text start (text.Length - start)
+
+    let Insert_is (text: string) (at: int) (part: string) =
+        Runtime.concatAll [| Substring_ii text 0 at; part; Substring_i text at |]
+
+    let Join_sS (separator: string) (values: string[]) = StringModule.concat separator (Sequences.ofArray values)
+    let Join_sq (separator: string) (values: Sequence<string>) = StringModule.concat separator values
+    let Join_cS (separator: char) (values: string[]) = Join_sS (Runtime.charToString separator) values
+    let IsNullOrEmpty_s (text: string) = isNull text || text.Length = 0
+
+    let IsNullOrWhiteSpace_s (text: string) =
+        isNull text || StringModule.forall Chars.IsWhiteSpace_c text
+
+    let New_ci (c: char) (count: int) = Runtime.repeat c count
+    let New_a (chars: char[]) = Runtime.ofChars chars 0 chars.Length
+    let New_aii (chars: char[]) (start: int) (count: int) = Runtime.ofChars chars start count
+
+module OperatorIntrinsics =
+    /// F# slices are clipped to what there is
+    let private bounds (length: int) (start: int option) (finish: int option) =
+        let first = match start with Some i when i > 0 -> i | _ -> 0
+        let last = match finish with Some i when i < length - 1 -> i | _ -> length - 1
+        first, (if last < first then 0 else last - first + 1)
+
+    let GetStringSlice (source: string) (start: int option) (finish: int option) =
+        let first, count = bounds (StringModule.length source) start finish
+        if count = 0 then "" else Runtime.substring source first count
+
+    let GetArraySlice (source: 'a[]) (start: int option) (finish: int option) =
+        let first, count = bounds source.Length start finish
+        ArrayModule.sub source first count
+
+module Numbers =
+    let private invalid (text: string) =
+        failwith (Runtime.concatAll [| "The input string '"; text; "' was not in a correct format." |])
+
+    /// an optionally signed decimal integer with surrounding white space
+    let tryInteger (text: string) (low: int64) (high: int64) : int64 option =
+        let text = Strings.Trim_ text
+        let negative = text.Length > 0 && text.[0] = '-'
+        let start = if text.Length > 0 && (text.[0] = '-' || text.[0] = '+') then 1 else 0
+        // accumulated as a negative number, which has the larger range
+        let limit = if negative then low else -high
+        let mutable value = 0L
+        let mutable ok = text.Length > start
+
+        for i in start .. text.Length - 1 do
+            if ok then
+                let c = text.[i]
+
+                if not (Chars.IsDigit_c c) || value < limit / 10L then
+                    ok <- false
+                else
+                    let digit = int64 (int c - int '0')
+                    value <- value * 10L
+
+                    if value < limit + digit then ok <- false
+                    else value <- value - digit
+
+        if not ok then None else Some(if negative then value else -value)
+
+    let parseInt32 (text: string) =
+        match tryInteger text -2147483648L 2147483647L with
+        | Some value -> int value
+        | None -> invalid text
+
+    let parseInt64 (text: string) =
+        match tryInteger text System.Int64.MinValue System.Int64.MaxValue with
+        | Some value -> value
+        | None -> invalid text

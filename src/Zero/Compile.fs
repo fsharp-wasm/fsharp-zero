@@ -6,6 +6,7 @@
 /// a value becomes a chain of closures, one per argument group.
 module internal FSharp.Zero.Wasm.Compile
 
+open System
 open System.Collections.Generic
 open Internal.Utilities.Collections
 open FSharp.Compiler
@@ -66,6 +67,16 @@ type Callee =
     }
 
 let private notTail (env: Env) = { env with Tail = false }
+
+/// A file sees the values of other files as its own signature of them, not as the ones bound there, so module
+/// values and members are told apart by where they live, their name and their type; locals by their stamp.
+let private identity (g: TcGlobals) (v: Val) : string =
+    match v.TryDeclaringEntity with
+    | Parent entity ->
+        let ty = NicePrint.minimalStringOfType (DisplayEnv.Empty g) v.Type
+        let place = if v.IsCompilerGenerated then string v.Range else ""
+        $"{fullName entity}::{v.LogicalName}::{ty}{place}"
+    | ParentNone -> string v.Stamp
 
 let private localName (v: Val) = $"{v.LogicalName}_{v.Stamp}"
 
@@ -161,15 +172,15 @@ type Compiler(g: TcGlobals) as this =
 
     let objects = Objects(layout, ir)
     /// primary constructors: functions whose first parameter is the object they fill
-    let constructors = Dictionary<Stamp, Function>()
+    let constructors = Dictionary<string, Function>()
     let allocators = Dictionary<string, string>()
     /// the type numbers of classes and object expressions
     let classNumbers = Dictionary<string, int>()
-    let functions = Dictionary<Stamp, Function>()
+    let functions = Dictionary<string, Function>()
     let library = Dictionary<struct (string * string), Function>()
-    let machine = Dictionary<Stamp, string>()
+    let machine = Dictionary<string, string>()
     let instances = Dictionary<string, string>()
-    let values = Dictionary<Stamp, string>()
+    let values = Dictionary<string, string>()
     let pending = Queue<unit -> unit>()
     let libraryInits = ResizeArray<WExpr>()
     let initialisers = ResizeArray<unit -> WExpr>()
@@ -273,7 +284,9 @@ type Compiler(g: TcGlobals) as this =
 
                 match group, strip argument with
                 | [], _ -> andThen [ this.Expr(env, argument) ] (next [])
-                | [ _ ], _ -> keep (this.Expr(env, argument)) (fun v -> next [ v ])
+                | [ formal ], _ ->
+                    let value = this.Adapt(this.Expr(env, argument), this.TypeOf(env, argument), formal)
+                    keep value (fun v -> next [ v ])
                 | _, Expr.Op(TOp.Tuple _, _, items, _) when items.Length = group.Length ->
                     let rec items' (items: Expr list) values =
                         match items with
@@ -370,7 +383,7 @@ type Compiler(g: TcGlobals) as this =
                 Tail = true
                 Caught = None
                 Self =
-                    if constructors.ContainsKey fn.Val.Stamp then
+                    if constructors.ContainsKey(identity g fn.Val) then
                         Some(WExpr.LocalGet(snd parameters.Head))
                     else
                         None
@@ -409,7 +422,7 @@ type Compiler(g: TcGlobals) as this =
     /// A function of the runtime library, by name
     member this.Runtime(name: string, types: TType list, arguments: WExpr list) : WExpr =
         let fn =
-            [ "Runtime"; "Float"; "Pretty" ]
+            [ "Runtime"; "Float"; "Pretty"; "Sequences"; "Strings"; "Chars"; "Numbers" ]
             |> List.tryPick (fun container ->
                 match library.TryGetValue(struct (container, name)) with
                 | true, fn -> Some fn
@@ -447,7 +460,7 @@ type Compiler(g: TcGlobals) as this =
             elif env.Names.ContainsKey v.Stamp then
                 [ v ]
             else
-                match functions.TryGetValue v.Stamp with
+                match functions.TryGetValue(identity g v) with
                 | true, fn when fn.IsLocal -> fn.Captures
                 | _ -> [])
         |> List.distinctBy (fun v -> v.Stamp)
@@ -456,18 +469,18 @@ type Compiler(g: TcGlobals) as this =
     // ── names ────────────────────────────────────────────────────────────────
 
     member private _.ValueGlobal(v: Val, ty: WType) =
-        match values.TryGetValue v.Stamp with
+        match values.TryGetValue(identity g v) with
         | true, name -> name
         | _ ->
             let name = ir.Fresh $"g_{v.LogicalName}"
-            values[v.Stamp] <- name
+            values[identity g v] <- name
             ir.AddGlobal(name, ty)
             name
 
     /// A module value: a global set when the program starts; the library's when first asked for
     member private this.ModuleValue(fn: Function) : WExpr =
         let ty = layout.WType(tyOfExpr g fn.Body)
-        let isNew = not (values.ContainsKey fn.Val.Stamp)
+        let isNew = not (values.ContainsKey(identity g fn.Val))
         let name = this.ValueGlobal(fn.Val, ty)
 
         if isNew && fn.Val.Range.FileName.Contains "prelude" then
@@ -482,14 +495,14 @@ type Compiler(g: TcGlobals) as this =
         match env.Names.TryFind v.Stamp with
         | Some(name, ty) -> this.ApplyClosure(env, WExpr.LocalGet(name, ty), this.Instantiate(env, v.Type), arguments)
         | None ->
-            match functions.TryGetValue v.Stamp with
-            | _ when constructors.ContainsKey v.Stamp ->
-                this.Apply(env, this.Construct(constructors[v.Stamp], typeArguments), arguments)
+            match functions.TryGetValue(identity g v) with
+            | _ when constructors.ContainsKey(identity g v) ->
+                this.Apply(env, this.Construct(constructors[identity g v], typeArguments), arguments)
             | true, fn when fn.Groups.IsEmpty && fn.Typars.IsEmpty && not fn.IsLocal ->
                 this.ApplyClosure(env, this.ModuleValue fn, v.Type, arguments)
             | true, fn -> this.Apply(env, this.CalleeOf(env, fn, typeArguments), arguments)
             | _ ->
-                match machine.TryGetValue v.Stamp with
+                match machine.TryGetValue(identity g v) with
                 | true, instruction -> this.Intrinsic(env, "Wasm", instruction, vref, typeArguments, arguments, m)
                 | _ -> this.External(env, vref, typeArguments, arguments, m)
 
@@ -573,7 +586,7 @@ type Compiler(g: TcGlobals) as this =
         | TType_app(tcref, args, _) when tcref.IsUnionTycon || tcref.IsRecordTycon || tcref.Deref.IsFSharpClassTycon ->
             tcref.MembersOfFSharpTyconSorted
             |> List.tryPick (fun vref ->
-                match vref.MemberInfo, functions.TryGetValue vref.Stamp with
+                match vref.MemberInfo, functions.TryGetValue(identity g vref.Deref) with
                 | Some info, (true, fn) when not info.MemberFlags.IsInstance && vref.LogicalName = name -> Some(fn, args)
                 | _ -> None)
         | _ -> None
@@ -586,7 +599,7 @@ type Compiler(g: TcGlobals) as this =
         | TType_app(tcref, args, _) when tcref.IsUnionTycon || tcref.IsRecordTycon ->
             tcref.MembersOfFSharpTyconSorted
             |> List.tryPick (fun vref ->
-                match vref.MemberInfo, functions.TryGetValue vref.Stamp with
+                match vref.MemberInfo, functions.TryGetValue(identity g vref.Deref) with
                 | Some info, (true, fn) when info.MemberFlags.IsOverrideOrExplicitImpl && vref.LogicalName = "ToString" ->
                     let callee = this.CalleeOf(this.EmptyEnv, fn, args)
                     Some(callee.Invoke false [ value; unitValue ])
@@ -734,7 +747,7 @@ type Compiler(g: TcGlobals) as this =
 
             tcref.MembersOfFSharpTyconSorted
             |> List.tryPick (fun vref ->
-                match vref.MemberInfo, functions.TryGetValue vref.Stamp with
+                match vref.MemberInfo, functions.TryGetValue(identity g vref.Deref) with
                 | Some info, (true, fn) when
                     info.MemberFlags.IsOverrideOrExplicitImpl
                     && not info.MemberFlags.IsDispatchSlot
@@ -935,12 +948,12 @@ type Compiler(g: TcGlobals) as this =
         match strip ctorCall with
         | Expr.App(f, _, typeArguments, arguments, _) ->
             match strip f with
-            | Expr.Val(vref, _, _) when constructors.ContainsKey vref.Stamp ->
+            | Expr.Val(vref, _, _) when constructors.ContainsKey(identity g vref.Deref) ->
                 ir.Bind(
                     allocation,
                     fun self ->
                         let init =
-                            this.Initialise(constructors[vref.Stamp], instTypes env.Types typeArguments, self)
+                            this.Initialise(constructors[identity g vref.Deref], instTypes env.Types typeArguments, self)
 
                         andThen [ this.Apply(notTail env, init, arguments) ] self
                 )
@@ -999,6 +1012,59 @@ type Compiler(g: TcGlobals) as this =
                     inner
 
         ir.AddFunction(name, ("self", reference) :: List.map (snd >> id) others, result, inner)
+
+    // ── .NET methods ─────────────────────────────────────────────────────────
+
+    /// `Name_signature`: the instance, if any, is not part of the signature
+    member private _.MethodName(name: string, types: TType list, method: ILMethodRef) : string =
+        let parameters =
+            if method.CallingConv.IsInstance && name <> ".ctor" then types.Tail else types
+
+        let code (ty: TType) =
+            if typeEquiv g ty g.char_ty then "c"
+            elif isStringTy g ty then "s"
+            elif isArray1DTy g ty && typeEquiv g (destArrayTy g ty) g.char_ty then "a"
+            elif isArray1DTy g ty && isStringTy g (destArrayTy g ty) then "S"
+            elif layout.IsSeq ty then "q"
+            else
+                match layout.Shape ty with
+                | Shape.Int32 _ -> "i"
+                | _ -> "x"
+
+        let name = if name = ".ctor" then "New" else name
+        $"{name}_{parameters |> List.map code |> String.concat String.Empty}"
+
+    member private _.MethodContainer(owner: string) =
+        if owner = "System.Char" then "Chars" else "Strings"
+
+    member private this.HasMethod(owner: string, name: string, types: TType list) =
+        ignore types
+        let prefix = (if name = ".ctor" then "New" else name) + "_"
+        let container = this.MethodContainer owner
+
+        library.Keys |> Seq.exists (fun (struct (c, n)) -> c = container && n.StartsWith(prefix, StringComparison.Ordinal))
+
+    // ── sequences ────────────────────────────────────────────────────────────
+
+    /// `seq<'T>`, by its F# name or as the library's type that stands for it
+    member private _.IsSequence(ty: TType) =
+        layout.IsSeq ty
+        || match stripTyEqns g ty, redirected.TryGetValue "System.Collections.Generic.IEnumerable`1" with
+           | TType_app(tcref, _, _), (true, own) -> fullName tcref = fullName own
+           | _ -> false
+
+    /// F# passes a list, an array or a string where a sequence is expected, often without saying so in the tree
+    member private this.Adapt(value: WExpr, actual: TType, formal: TType) : WExpr =
+        if not (this.IsSequence formal) || this.IsSequence actual then
+            value
+        else
+            let from, element =
+                if isListTy g actual then "ofList", destListTy g actual
+                elif isArray1DTy g actual then "ofArray", destArrayTy g actual
+                else "ofString", g.char_ty
+
+            let types = if from = "ofString" then [] else [ element ]
+            this.Runtime(from, types, [ value ])
 
     // ── FSharp.Core ──────────────────────────────────────────────────────────
 
@@ -1076,6 +1142,13 @@ type Compiler(g: TcGlobals) as this =
             match this.OwnMember(result, "get_Zero") with
             | Some(fn, typeArguments) -> (this.CalleeOf(this.EmptyEnv, fn, typeArguments)).Invoke false []
             | None -> defaultOf (resultType ())
+        | "Wasm", "successor", [ value ] ->
+            let one =
+                match resultShape () with
+                | Shape.Int64 _ -> i64 1L
+                | _ -> i32 1
+
+            ops.Arithmetic(m, "op_Addition", resultShape (), value, one)
         | "Wasm", "exceptionKind", [ exn ] -> WExpr.StructGet(exn, 0, WType.I32)
         | "Wasm", "keyNotFound", [ message ] -> ops.Raise(Kind.KeyNotFound, message)
 
@@ -1138,7 +1211,11 @@ type Compiler(g: TcGlobals) as this =
             | _ -> unsupported m "%s of this type" name
         | _,
           ("int" | "int32" | "int64" | "uint32" | "uint64" | "byte" | "sbyte" | "int16" | "uint16" | "char" | "float" | "double" | "float32" | "single" | "nativeint" | "unativeint" | "uint8" | "int8" | "uint"),
-          [ a ] -> ops.Convert(m, resultShape (), shape 0, a)
+          [ a ] ->
+            match shape 0, resultShape () with
+            | Shape.String, Shape.Int32(32, true) -> this.Runtime("parseInt32", [ a ])
+            | Shape.String, Shape.Int64 true -> this.Runtime("parseInt64", [ a ])
+            | source, target -> ops.Convert(m, target, source, a)
         | _, "string", [ a ] -> printer.Text(m, types[0], a)
         | "IntrinsicFunctions", ("TypeTestGeneric" | "TypeTestFast"), [ a ] -> this.TypeTest(a, typeArguments.Head, m)
         | "IntrinsicFunctions", ("UnboxGeneric" | "UnboxFast"), [ a ] when (layout.Shape typeArguments.Head).IsObject ->
@@ -1422,8 +1499,8 @@ type Compiler(g: TcGlobals) as this =
                 let typeArguments = instTypes env.Types typeArguments
 
                 match flags with
-                | CtorValUsedAsSuperInit when constructors.ContainsKey vref.Stamp ->
-                    let base' = this.Initialise(constructors[vref.Stamp], typeArguments, env.Self.Value)
+                | CtorValUsedAsSuperInit when constructors.ContainsKey(identity g vref.Deref) ->
+                    let base' = this.Initialise(constructors[identity g vref.Deref], typeArguments, env.Self.Value)
                     this.Apply(env, base', arguments)
                 | VSlotDirectCall -> this.Reference(env, vref, typeArguments, arguments, m)
                 | _ when isVirtual vref -> this.Apply(env, this.Virtual(vref, typeArguments), arguments)
@@ -1504,7 +1581,7 @@ type Compiler(g: TcGlobals) as this =
         let typars, (groups, inner) = parts value
 
         if not v.IsMutable && (not groups.IsEmpty || not typars.IsEmpty) then
-            functions[v.Stamp] <-
+            functions[identity g v] <-
                 {
                     Val = v
                     Typars = typars
@@ -1535,7 +1612,7 @@ type Compiler(g: TcGlobals) as this =
             match parts value with
             | _, ([], _) -> unsupported v.Range "recursive values"
             | typars, (groups, inner) ->
-                functions[v.Stamp] <-
+                functions[identity g v] <-
                     {
                         Val = v
                         Typars = typars
@@ -1827,6 +1904,58 @@ type Compiler(g: TcGlobals) as this =
                         )
                     )
             )
+        | _ when layout.IsSeq sourceType ->
+            // the body stays where it is: it may assign the locals around the loop
+            let element = this.Instantiate(env, x.Type)
+            let produce = mkFunTy g g.unit_ty (mkOptionTy g element)
+
+            let next =
+                match layout.Shape sourceType with
+                | Shape.Record(tcref, args) ->
+                    let record = layout.RecordType(tcref, args)
+                    let start = WExpr.StructGet(this.Expr(env, source), 0, layout.WType(mkFunTy g g.unit_ty produce))
+                    ignore record
+                    let signature = layout.Signature(WType.I32, layout.WType produce)
+                    WExpr.ClosureApply(start, [ unitValue ], signature.FuncType, signature.Base, 0, signature.Result)
+                | _ -> unsupported x.Range "a sequence of this shape"
+
+            let option = layout.Union(g.option_tcr_canon, [ element ])
+            let some, _ = option.Cases[1]
+            let optionType = WType.Ref(option.Base, true)
+            let nextName = ir.Fresh "next"
+            let itemName = ir.Fresh "item"
+            let item = WExpr.LocalGet(itemName, optionType)
+            let signature = layout.Signature(WType.I32, optionType)
+
+            let pull =
+                WExpr.ClosureApply(
+                    WExpr.LocalGet(nextName, exprWType next),
+                    [ unitValue ],
+                    signature.FuncType,
+                    signature.Base,
+                    0,
+                    signature.Result
+                )
+
+            WExpr.Let(
+                nextName,
+                next,
+                WExpr.LetMut(
+                    itemName,
+                    pull,
+                    this.Loop(
+                        (fun () -> equalsI32 (WExpr.StructGet(item, 0, WType.I32)) (i32 1)),
+                        [
+                            WExpr.Let(
+                                name,
+                                WExpr.StructGet(WExpr.Cast(item, WType.Ref(some, true)), 1, elementType),
+                                this.Expr(inner, body)
+                            )
+                            WExpr.Assign(itemName, pull)
+                        ]
+                    )
+                )
+            )
         | _ -> unsupported x.Range "for over this kind of sequence"
 
     // ── operations ───────────────────────────────────────────────────────────
@@ -1948,9 +2077,10 @@ type Compiler(g: TcGlobals) as this =
             let body = value body
             WExpr.TryCatch(body, None, Some(value final), resultType ())
         | TOp.Coerce, [ source ] ->
-            let compiled = value source
+            let sourceType = this.TypeOf(env, source)
+            let compiled = this.Adapt(value source, sourceType, types[0])
             let target = layout.WType types[0]
-            let actual = layout.WType(this.TypeOf(env, source))
+            let actual = if layout.IsSeq types[0] then target else layout.WType sourceType
 
             if target = actual then
                 compiled
@@ -1962,6 +2092,8 @@ type Compiler(g: TcGlobals) as this =
             match env.Caught with
             | Some exn -> WExpr.Throw exn
             | None -> unsupported m "reraise outside a handler"
+        // a method on a value of a type parameter takes the address of a copy: the values here are not changed by it
+        | TOp.LValueOp(LAddrOf _, vref), [] when vref.LogicalName = "copyOfStruct" -> this.Expr(env, exprForValRef m vref)
         | TOp.LValueOp(LSet, vref), [ assigned ] ->
             let assigned = value assigned
 
@@ -2088,6 +2220,14 @@ type Compiler(g: TcGlobals) as this =
             let value = if exprWType value = self then value else WExpr.Cast(value, self)
             objects.Dispatch(slot, value, [ unitValue ], false)
         | "System.String", "get_Length", [ text ] -> WExpr.ArrayLen text
+        | ("System.String" | "System.Char"), name, _ when this.HasMethod(owner, name, types) ->
+            this.Runtime(this.MethodName(name, types, method), values)
+        | "System.Int32", "Parse", [ text ] -> this.Runtime("parseInt32", [ text ])
+        | "System.Int64", "Parse", [ text ] -> this.Runtime("parseInt64", [ text ])
+        | "System.Math", "Sqrt", [ x ] -> WExpr.Unary(WUnaryOp.Sqrt, x, WType.F64)
+        | "System.Math", "Floor", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Floor, x, WType.F64)
+        | "System.Math", "Ceiling", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Ceil, x, WType.F64)
+        | "System.Math", "Truncate", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Trunc, x, WType.F64)
         | "System.String", "get_Chars", [ text; index ] -> WExpr.ArrayGet(text, index, WType.I32)
         | "System.Array", "get_Length", [ array ] -> WExpr.ArrayLen array
         | "System.Exception", "get_Message", [ exn ] -> WExpr.StructGet(exn, 1, stringType)
@@ -2119,7 +2259,14 @@ type Compiler(g: TcGlobals) as this =
     member private this.Declare(contents: ModuleOrNamespaceContents, isLibrary: bool) =
         match contents with
         | TMDefs definitions -> definitions |> List.iter (fun d -> this.Declare(d, isLibrary))
-        | TMDefRec(tycons = _; bindings = bindings) ->
+        | TMDefRec(tycons = tycons; bindings = bindings) ->
+            // types of the library that stand for types of .NET and FSharp.Core
+            if isLibrary then
+                for tycon in tycons do
+                    match tycon.LogicalName with
+                    | "Sequence`1" -> redirected["System.Collections.Generic.IEnumerable`1"] <- mkLocalEntityRef tycon
+                    | _ -> ()
+
             for binding in bindings do
                 match binding with
                 | ModuleOrNamespaceBinding.Binding binding -> this.DeclareBinding(binding, isLibrary)
@@ -2158,11 +2305,11 @@ type Compiler(g: TcGlobals) as this =
             | ParentNone -> ""
 
         if isLibrary && container = "Wasm" then
-            machine[v.Stamp] <- v.LogicalName
+            machine[identity g v] <- v.LogicalName
         elif constructs.IsSome then
-            constructors[v.Stamp] <- { fn with Groups = [ constructs.Value ] :: groups }
+            constructors[identity g v] <- { fn with Groups = [ constructs.Value ] :: groups }
         else
-            functions[v.Stamp] <- fn
+            functions[identity g v] <- fn
 
             if isLibrary then
                 library[struct (container, v.LogicalName)] <- fn
