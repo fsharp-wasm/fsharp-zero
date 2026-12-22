@@ -23,6 +23,9 @@ let float64OfBits (bits: int64) : float = instruction ()
 /// to the nearest integer, halves to even
 let nearest (value: float) : float = instruction ()
 
+/// `value / count` in the type of the value, which `average` needs
+let divideByInt<'T> (value: 'T) (count: int) : 'T = instruction ()
+
 /// the zero of a number type
 let zero<'T> () : 'T = instruction ()
 

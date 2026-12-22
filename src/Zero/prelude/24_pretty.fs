@@ -86,7 +86,7 @@ let quoted (text: string) : string =
 let character (c: char) : string =
     Runtime.concatAll [| "'"; Runtime.charToString c; "'" |]
 
-/// `1.0`, `1E+20`, `nan`, `-infinity`
+/// `%A` of a float, from its ten significant digits: `1.0`, `1e+20`, `nan`, `-infinity`
 let number (text: string) (suffix: string) : string =
     if Runtime.equalStrings text "NaN" then "nan"
     elif Runtime.equalStrings text "Infinity" then "infinity"
@@ -95,6 +95,6 @@ let number (text: string) (suffix: string) : string =
         let mutable plain = true
 
         for c in text do
-            if c = '.' || c = 'E' then plain <- false
+            if c = '.' || c = 'e' then plain <- false
 
         Runtime.concatAll [| text; (if plain then ".0" else ""); suffix |]

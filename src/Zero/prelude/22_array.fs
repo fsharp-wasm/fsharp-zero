@@ -3,7 +3,7 @@ module FSharp.Zero.Prelude.ArrayModule
 
 open FSharp.Zero.Prelude
 
-let private empty () = invalidArg "array" "The input array was empty."
+let private emptyInput () = invalidArg "array" "The input array was empty."
 
 let init (count: int) (f: int -> 'a) =
     if count < 0 then invalidArg "count" "The input must be non-negative."
@@ -15,7 +15,7 @@ let init (count: int) (f: int -> 'a) =
     result
 
 let create (count: int) (value: 'a) = init count (fun _ -> value)
-let empty'<'a> () = Array.zeroCreate<'a> 0
+let empty<'a> : 'a[] = Array.zeroCreate<'a> 0
 let singleton (value: 'a) = create 1 value
 let isEmpty (array: 'a[]) = array.Length = 0
 let ofSeq (source: Sequence<'a>) = Sequences.toArray source
@@ -65,7 +65,7 @@ let foldBack (f: 'a -> 's -> 's) (array: 'a[]) (state: 's) =
     acc
 
 let reduce (f: 'a -> 'a -> 'a) (array: 'a[]) =
-    if array.Length = 0 then empty ()
+    if array.Length = 0 then emptyInput ()
     let mutable acc = array.[0]
 
     for i in 1 .. array.Length - 1 do
@@ -137,11 +137,11 @@ let groupBy (key: 'a -> 'k) (array: 'a[]) =
 
 let countBy (key: 'a -> 'k) (array: 'a[]) = ofList (ListModule.countBy key (toList array))
 let tryHead (array: 'a[]) = if array.Length = 0 then None else Some array.[0]
-let head (array: 'a[]) = if array.Length = 0 then empty () else array.[0]
+let head (array: 'a[]) = if array.Length = 0 then emptyInput () else array.[0]
 let tryLast (array: 'a[]) = if array.Length = 0 then None else Some array.[array.Length - 1]
-let last (array: 'a[]) = if array.Length = 0 then empty () else array.[array.Length - 1]
+let last (array: 'a[]) = if array.Length = 0 then emptyInput () else array.[array.Length - 1]
 let tryItem (index: int) (array: 'a[]) = if index < 0 || index >= array.Length then None else Some array.[index]
-let tail (array: 'a[]) = if array.Length = 0 then empty () else sub array 1 (array.Length - 1)
+let tail (array: 'a[]) = if array.Length = 0 then emptyInput () else sub array 1 (array.Length - 1)
 let skip (count: int) (array: 'a[]) = ofList (ListModule.skip count (toList array))
 let take (count: int) (array: 'a[]) = ofList (ListModule.take count (toList array))
 let truncate (count: int) (array: 'a[]) = ofList (ListModule.truncate count (toList array))
@@ -182,3 +182,102 @@ let inline sumBy (f: 'a -> ^U) (array: 'a[]) =
         acc <- acc + f array.[i]
 
     acc
+
+// ── what the list functions define ────────────────────────────────────────────
+
+let private pairs (first: 'a[]) (second: 'b[]) =
+    if first.Length <> second.Length then invalidArg "array2" "The arrays have different lengths."
+    ListModule.zip (toList first) (toList second)
+
+let private lists (chunks: 'a list list) = ofList (ListModule.map ofList chunks)
+
+let replicate (count: int) (value: 'a) = create count value
+let exactlyOne (array: 'a[]) = ListModule.exactlyOne (toList array)
+let tryExactlyOne (array: 'a[]) = ListModule.tryExactlyOne (toList array)
+let inline average (array: ^T[]) =
+    if array.Length = 0 then invalidArg "array" "The input array was empty."
+    Wasm.divideByInt (sum array) array.Length
+
+let inline averageBy (f: 'a -> ^U) (array: 'a[]) =
+    if array.Length = 0 then invalidArg "array" "The input array was empty."
+    Wasm.divideByInt (sumBy f array) array.Length
+
+let iter2 (f: 'a -> 'b -> unit) (first: 'a[]) (second: 'b[]) =
+    ListModule.iter (fun (a, b) -> f a b) (pairs first second)
+
+let iteri2 (f: int -> 'a -> 'b -> unit) (first: 'a[]) (second: 'b[]) =
+    ListModule.iteri (fun i (a, b) -> f i a b) (pairs first second)
+
+let fold2 (f: 's -> 'a -> 'b -> 's) (state: 's) (first: 'a[]) (second: 'b[]) =
+    ListModule.fold (fun acc (a, b) -> f acc a b) state (pairs first second)
+
+let foldBack2 (f: 'a -> 'b -> 's -> 's) (first: 'a[]) (second: 'b[]) (state: 's) =
+    ListModule.foldBack (fun (a, b) acc -> f a b acc) (pairs first second) state
+
+let exists2 (f: 'a -> 'b -> bool) (first: 'a[]) (second: 'b[]) =
+    ListModule.exists (fun (a, b) -> f a b) (pairs first second)
+
+let forall2 (f: 'a -> 'b -> bool) (first: 'a[]) (second: 'b[]) =
+    ListModule.forall (fun (a, b) -> f a b) (pairs first second)
+
+let mapi2 (f: int -> 'a -> 'b -> 'c) (first: 'a[]) (second: 'b[]) =
+    ofList (ListModule.mapi (fun i (a, b) -> f i a b) (pairs first second))
+
+let zip3 (first: 'a[]) (second: 'b[]) (third: 'c[]) =
+    ofList (ListModule.zip3 (toList first) (toList second) (toList third))
+
+let map3 (f: 'a -> 'b -> 'c -> 'd) (first: 'a[]) (second: 'b[]) (third: 'c[]) =
+    ofList (ListModule.map3 f (toList first) (toList second) (toList third))
+
+let unzip (array: ('a * 'b)[]) = map (fun (a, _) -> a) array, map (fun (_, b) -> b) array
+let unzip3 (array: ('a * 'b * 'c)[]) =
+    map (fun (a, _, _) -> a) array, map (fun (_, b, _) -> b) array, map (fun (_, _, c) -> c) array
+
+let compareWith (order: 'a -> 'a -> int) (first: 'a[]) (second: 'a[]) =
+    ListModule.compareWith order (toList first) (toList second)
+
+let mapFold (f: 's -> 'a -> 'b * 's) (state: 's) (array: 'a[]) =
+    let mapped, final = ListModule.mapFold f state (toList array)
+    ofList mapped, final
+
+let mapFoldBack (f: 'a -> 's -> 'b * 's) (array: 'a[]) (state: 's) =
+    let mapped, final = ListModule.mapFoldBack f (toList array) state
+    ofList mapped, final
+
+let scanBack (f: 'a -> 's -> 's) (array: 'a[]) (state: 's) = ofList (ListModule.scanBack f (toList array) state)
+let reduceBy (f: 'a -> 'a -> 'a) (array: 'a[]) = reduce f array
+let findBack (f: 'a -> bool) (array: 'a[]) = ListModule.findBack f (toList array)
+let tryFindBack (f: 'a -> bool) (array: 'a[]) = ListModule.tryFindBack f (toList array)
+let findIndexBack (f: 'a -> bool) (array: 'a[]) = ListModule.findIndexBack f (toList array)
+let tryFindIndexBack (f: 'a -> bool) (array: 'a[]) = ListModule.tryFindIndexBack f (toList array)
+let takeWhile (f: 'a -> bool) (array: 'a[]) = ofList (ListModule.takeWhile f (toList array))
+let skipWhile (f: 'a -> bool) (array: 'a[]) = ofList (ListModule.skipWhile f (toList array))
+let splitAt (index: int) (array: 'a[]) =
+    let before, after = ListModule.splitAt index (toList array)
+    ofList before, ofList after
+
+let unfold (f: 's -> ('a * 's) option) (seed: 's) = ofList (ListModule.unfold f seed)
+let chunkBySize (size: int) (array: 'a[]) = lists (ListModule.chunkBySize size (toList array))
+let splitInto (count: int) (array: 'a[]) = lists (ListModule.splitInto count (toList array))
+let windowed (size: int) (array: 'a[]) = lists (ListModule.windowed size (toList array))
+let allPairs (first: 'a[]) (second: 'b[]) = ofList (ListModule.allPairs (toList first) (toList second))
+let except (excluded: Sequence<'a>) (array: 'a[]) = ofList (ListModule.except excluded (toList array))
+let insertAt (index: int) (value: 'a) (array: 'a[]) = ofList (ListModule.insertAt index value (toList array))
+let insertManyAt (index: int) (values: Sequence<'a>) (array: 'a[]) =
+    ofList (ListModule.insertManyAt index values (toList array))
+
+let removeAt (index: int) (array: 'a[]) = ofList (ListModule.removeAt index (toList array))
+let removeManyAt (index: int) (count: int) (array: 'a[]) =
+    ofList (ListModule.removeManyAt index count (toList array))
+
+let updateAt (index: int) (value: 'a) (array: 'a[]) = ofList (ListModule.updateAt index value (toList array))
+let transpose (arrays: Sequence<'a[]>) =
+    lists (ListModule.transpose (Sequences.ofList (ListModule.map toList (Sequences.toList arrays))))
+
+let sortInPlaceBy (key: 'a -> 'k) (array: 'a[]) =
+    let sorted = sortBy key array
+    blit sorted 0 array 0 array.Length
+
+let sortInPlaceWith (order: 'a -> 'a -> int) (array: 'a[]) =
+    let sorted = sortWith order array
+    blit sorted 0 array 0 array.Length

@@ -1545,6 +1545,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                 | _ -> i32 1
 
             ops.Arithmetic(m, "op_Addition", resultShape (), value, one)
+        | "Wasm", "divideByInt", [ value; count ] ->
+            ops.Arithmetic(m, "op_Division", shape 0, value, ops.Convert(m, shape 0, Shape.Int32(32, true), count))
         | "Wasm", "exceptionKind", [ exn ] -> WExpr.StructGet(exn, 0, WType.I32)
         | "Wasm", "keyNotFound", [ message ] -> ops.Raise(Kind.KeyNotFound, message)
 

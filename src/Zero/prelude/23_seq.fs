@@ -271,6 +271,103 @@ module SeqModule =
 
         acc
 
+    let private lists (chunks: 'a list) = ofList chunks
+    let private arrays (f: 'a list -> 'b list list) (source: Sequence<'a>) =
+        strict (fun items -> ListModule.map ListModule.toArray (f items)) source
+
+    let readonly (source: Sequence<'a>) = delay (fun () -> source)
+    let toSeq (source: Sequence<'a>) = source
+    let exactlyOne (source: Sequence<'a>) = ListModule.exactlyOne (toList source)
+    let tryExactlyOne (source: Sequence<'a>) = ListModule.tryExactlyOne (toList source)
+
+    let inline average (source: Sequence< ^T >) =
+        let items = toList source
+        if ListModule.isEmpty items then invalidArg "source" "The input sequence was empty."
+        Wasm.divideByInt (ListModule.sum items) (ListModule.length items)
+
+    let inline averageBy (f: 'a -> ^U) (source: Sequence<'a>) =
+        let items = toList source
+        if ListModule.isEmpty items then invalidArg "source" "The input sequence was empty."
+        Wasm.divideByInt (ListModule.sumBy f items) (ListModule.length items)
+
+    let replicate (count: int) (value: 'a) = init count (fun _ -> value)
+    let zip3 (first: Sequence<'a>) (second: Sequence<'b>) (third: Sequence<'c>) =
+        map (fun ((a, b), c) -> a, b, c) (zip (zip first second) third)
+
+    let map2 (f: 'a -> 'b -> 'c) (first: Sequence<'a>) (second: Sequence<'b>) =
+        map (fun (a, b) -> f a b) (zip first second)
+
+    let map3 (f: 'a -> 'b -> 'c -> 'd) (first: Sequence<'a>) (second: Sequence<'b>) (third: Sequence<'c>) =
+        map (fun (a, b, c) -> f a b c) (zip3 first second third)
+
+    let mapi2 (f: int -> 'a -> 'b -> 'c) (first: Sequence<'a>) (second: Sequence<'b>) =
+        mapi (fun i (a, b) -> f i a b) (zip first second)
+
+    let iter2 (f: 'a -> 'b -> unit) (first: Sequence<'a>) (second: Sequence<'b>) =
+        iter (fun (a, b) -> f a b) (zip first second)
+
+    let iteri (f: int -> 'a -> unit) (source: Sequence<'a>) = ListModule.iteri f (toList source)
+    let iteri2 (f: int -> 'a -> 'b -> unit) (first: Sequence<'a>) (second: Sequence<'b>) =
+        ListModule.iteri (fun i (a, b) -> f i a b) (toList (zip first second))
+
+    let fold2 (f: 's -> 'a -> 'b -> 's) (state: 's) (first: Sequence<'a>) (second: Sequence<'b>) =
+        fold (fun acc (a, b) -> f acc a b) state (zip first second)
+
+    let exists2 (f: 'a -> 'b -> bool) (first: Sequence<'a>) (second: Sequence<'b>) =
+        exists (fun (a, b) -> f a b) (zip first second)
+
+    let forall2 (f: 'a -> 'b -> bool) (first: Sequence<'a>) (second: Sequence<'b>) =
+        forall (fun (a, b) -> f a b) (zip first second)
+
+    let foldBack (f: 'a -> 's -> 's) (source: Sequence<'a>) (state: 's) = ListModule.foldBack f (toList source) state
+    let foldBack2 (f: 'a -> 'b -> 's -> 's) (first: Sequence<'a>) (second: Sequence<'b>) (state: 's) =
+        ListModule.foldBack (fun (a, b) acc -> f a b acc) (toList (zip first second)) state
+
+    let compareWith (order: 'a -> 'a -> int) (first: Sequence<'a>) (second: Sequence<'a>) =
+        ListModule.compareWith order (toList first) (toList second)
+
+    let tryFindIndex (f: 'a -> bool) (source: Sequence<'a>) = ListModule.tryFindIndex f (toList source)
+    let findIndex (f: 'a -> bool) (source: Sequence<'a>) = ListModule.findIndex f (toList source)
+    let findBack (f: 'a -> bool) (source: Sequence<'a>) = ListModule.findBack f (toList source)
+    let tryFindBack (f: 'a -> bool) (source: Sequence<'a>) = ListModule.tryFindBack f (toList source)
+    let findIndexBack (f: 'a -> bool) (source: Sequence<'a>) = ListModule.findIndexBack f (toList source)
+    let tryFindIndexBack (f: 'a -> bool) (source: Sequence<'a>) = ListModule.tryFindIndexBack f (toList source)
+    let tryItem (index: int) (source: Sequence<'a>) = ListModule.tryItem index (toList source)
+    let nth (index: int) (source: Sequence<'a>) = item index source
+    let tail (source: Sequence<'a>) = skip 1 source
+    let mapFold (f: 's -> 'a -> 'b * 's) (state: 's) (source: Sequence<'a>) =
+        let mapped, final = ListModule.mapFold f state (toList source)
+        lists mapped, final
+
+    let mapFoldBack (f: 'a -> 's -> 'b * 's) (source: Sequence<'a>) (state: 's) =
+        let mapped, final = ListModule.mapFoldBack f (toList source) state
+        lists mapped, final
+
+    let scanBack (f: 'a -> 's -> 's) (source: Sequence<'a>) (state: 's) =
+        delay (fun () -> ofList (ListModule.scanBack f (toList source) state))
+
+    let reduceBack (f: 'a -> 'a -> 'a) (source: Sequence<'a>) = ListModule.reduceBack f (toList source)
+    let chunkBySize (size: int) (source: Sequence<'a>) = arrays (ListModule.chunkBySize size) source
+    let splitInto (count: int) (source: Sequence<'a>) = arrays (ListModule.splitInto count) source
+    let windowed (size: int) (source: Sequence<'a>) = arrays (ListModule.windowed size) source
+    let allPairs (first: Sequence<'a>) (second: Sequence<'b>) =
+        delay (fun () -> ofList (ListModule.allPairs (toList first) (toList second)))
+
+    let except (excluded: Sequence<'a>) (source: Sequence<'a>) = strict (ListModule.except excluded) source
+    let insertAt (index: int) (value: 'a) (source: Sequence<'a>) = strict (ListModule.insertAt index value) source
+    let insertManyAt (index: int) (values: Sequence<'a>) (source: Sequence<'a>) =
+        strict (ListModule.insertManyAt index values) source
+
+    let removeAt (index: int) (source: Sequence<'a>) = strict (ListModule.removeAt index) source
+    let removeManyAt (index: int) (count: int) (source: Sequence<'a>) =
+        strict (ListModule.removeManyAt index count) source
+
+    let updateAt (index: int) (value: 'a) (source: Sequence<'a>) = strict (ListModule.updateAt index value) source
+    let transpose (sources: Sequence<Sequence<'a>>) =
+        delay (fun () ->
+            let rows = ListModule.map toList (toList sources)
+            ofList (ListModule.map ofList (ListModule.transpose (Sequences.ofList rows))))
+
 module RuntimeHelpers =
     let EnumerateWhile (guard: unit -> bool) (body: Sequence<'a>) =
         SeqModule.collect (fun () -> body) (SeqModule.takeWhile (fun () -> guard ()) (SeqModule.initInfinite (fun _ -> ())))

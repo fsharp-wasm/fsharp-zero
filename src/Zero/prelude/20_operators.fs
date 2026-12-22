@@ -113,3 +113,69 @@ module OptionModule =
         | _ -> None
 
     let fold (f: 's -> 'a -> 's) (state: 's) option = match option with Some x -> f state x | None -> state
+
+    let toArray (option: 'a option) = match option with Some x -> [| x |] | None -> [||]
+    let foldBack (f: 'a -> 's -> 's) option (state: 's) = match option with Some x -> f x state | None -> state
+    let ofObj (value: 'a) = match box value with null -> None | _ -> Some value
+
+    let map3 (f: 'a -> 'b -> 'c -> 'd) first second third =
+        match first, second, third with
+        | Some x, Some y, Some z -> Some(f x y z)
+        | _ -> None
+
+module ValueOption =
+    let isSome (option: 'a voption) = match option with ValueSome _ -> true | ValueNone -> false
+    let isNone (option: 'a voption) = match option with ValueSome _ -> false | ValueNone -> true
+    let get (option: 'a voption) =
+        match option with
+        | ValueSome x -> x
+        | ValueNone -> invalidArg "voption" "The option value was None"
+
+    let map (f: 'a -> 'b) option = match option with ValueSome x -> ValueSome(f x) | ValueNone -> ValueNone
+    let bind (f: 'a -> 'b voption) option = match option with ValueSome x -> f x | ValueNone -> ValueNone
+    let defaultValue (fallback: 'a) option = match option with ValueSome x -> x | ValueNone -> fallback
+    let defaultWith (fallback: unit -> 'a) option = match option with ValueSome x -> x | ValueNone -> fallback ()
+    let orElse (other: 'a voption) option = match option with ValueSome _ -> option | ValueNone -> other
+    let orElseWith (other: unit -> 'a voption) option = match option with ValueSome _ -> option | ValueNone -> other ()
+    let iter (f: 'a -> unit) option = match option with ValueSome x -> f x | ValueNone -> ()
+    let filter (f: 'a -> bool) option = match option with ValueSome x when f x -> option | _ -> ValueNone
+    let exists (f: 'a -> bool) option = match option with ValueSome x -> f x | ValueNone -> false
+    let forall (f: 'a -> bool) option = match option with ValueSome x -> f x | ValueNone -> true
+    let contains (value: 'a) option = match option with ValueSome x -> x = value | ValueNone -> false
+    let count (option: 'a voption) = match option with ValueSome _ -> 1 | ValueNone -> 0
+    let fold (f: 's -> 'a -> 's) (state: 's) option = match option with ValueSome x -> f state x | ValueNone -> state
+    let toList (option: 'a voption) = match option with ValueSome x -> [ x ] | ValueNone -> []
+    let toArray (option: 'a voption) = match option with ValueSome x -> [| x |] | ValueNone -> [||]
+    let flatten (option: 'a voption voption) = match option with ValueSome x -> x | ValueNone -> ValueNone
+
+module ResultModule =
+    let map (f: 'a -> 'b) (result: Result<'a, 'e>) : Result<'b, 'e> =
+        match result with
+        | Ok x -> Ok(f x)
+        | Error e -> Error e
+
+    let mapError (f: 'e -> 'f) (result: Result<'a, 'e>) : Result<'a, 'f> =
+        match result with
+        | Ok x -> Ok x
+        | Error e -> Error(f e)
+
+    let bind (f: 'a -> Result<'b, 'e>) (result: Result<'a, 'e>) : Result<'b, 'e> =
+        match result with
+        | Ok x -> f x
+        | Error e -> Error e
+
+    let isOk (result: Result<'a, 'e>) = match result with Ok _ -> true | Error _ -> false
+    let isError (result: Result<'a, 'e>) = match result with Ok _ -> false | Error _ -> true
+    let defaultValue (fallback: 'a) (result: Result<'a, 'e>) = match result with Ok x -> x | Error _ -> fallback
+    let defaultWith (fallback: 'e -> 'a) (result: Result<'a, 'e>) = match result with Ok x -> x | Error e -> fallback e
+    let count (result: Result<'a, 'e>) = match result with Ok _ -> 1 | Error _ -> 0
+    let fold (f: 's -> 'a -> 's) (state: 's) (result: Result<'a, 'e>) = match result with Ok x -> f state x | Error _ -> state
+    let foldBack (f: 'a -> 's -> 's) (result: Result<'a, 'e>) (state: 's) = match result with Ok x -> f x state | Error _ -> state
+    let exists (f: 'a -> bool) (result: Result<'a, 'e>) = match result with Ok x -> f x | Error _ -> false
+    let forall (f: 'a -> bool) (result: Result<'a, 'e>) = match result with Ok x -> f x | Error _ -> true
+    let contains (value: 'a) (result: Result<'a, 'e>) = match result with Ok x -> x = value | Error _ -> false
+    let iter (f: 'a -> unit) (result: Result<'a, 'e>) = match result with Ok x -> f x | Error _ -> ()
+    let toList (result: Result<'a, 'e>) = match result with Ok x -> [ x ] | Error _ -> []
+    let toArray (result: Result<'a, 'e>) = match result with Ok x -> [| x |] | Error _ -> [||]
+    let toOption (result: Result<'a, 'e>) = match result with Ok x -> Some x | Error _ -> None
+    let toValueOption (result: Result<'a, 'e>) = match result with Ok x -> ValueSome x | Error _ -> ValueNone

@@ -152,7 +152,9 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
                 ]
         | Shape.Float32
         | Shape.Float64 as shape ->
-            call "number" [ this.Float(shape, value); ir.Literal(if shape.WFloat = WType.F32 then "f" else "") ]
+            let wide = ops.Convert(m, Shape.Float64, shape, value)
+            let digits = call "floatToPrecision" [ wide; i32 10; i32 0 ]
+            call "number" [ digits; ir.Literal(if shape.WFloat = WType.F32 then "f" else "") ]
         | Shape.Exception -> WExpr.StructGet(value, 1, text)
         | Shape.Object _ -> host.ToString value
         | Shape.Opaque -> host.Pretty value
