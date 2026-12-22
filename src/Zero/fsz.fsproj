@@ -10,6 +10,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <AssemblyName>fsz</AssemblyName>
     <LangVersion>preview</LangVersion>
+    <!-- a list expression with `->` silently drops its other elements; only a warning says so -->
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
     <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
     <CompilerDir Condition="'$(CompilerDir)' == ''">$(MSBuildThisFileDirectory)../../artifacts/bin/FSharp.Compiler.Service/Release/net10.0</CompilerDir>
@@ -33,6 +35,7 @@
     <Compile Include="Format.fs" />
     <Compile Include="Ir.fs" />
     <Compile Include="Operators.fs" />
+    <Compile Include="Objects.fs" />
     <Compile Include="Printer.fs" />
     <Compile Include="Compile.fs" />
     <Compile Include="Frontend.fs" />

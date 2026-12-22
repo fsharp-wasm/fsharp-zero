@@ -29,6 +29,8 @@ type Shape =
     | Record of tcref: TyconRef * args: TType list
     | Union of tcref: TyconRef * args: TType list
     | Exception
+    /// a class or an interface: a reference to the object root, cast where its fields are read
+    | Object of tcref: TyconRef * args: TType list
     /// `obj` and type variables nothing ever fixed
     | Opaque
 
@@ -42,6 +44,9 @@ type Shape =
         match this with
         | Float32 -> WType.F32
         | _ -> WType.F64
+
+/// .NET interfaces that F# code implements
+let private interfaces = HashSet [ "System.IDisposable" ]
 
 let private primitives =
     dict [
@@ -66,6 +71,7 @@ let private primitives =
         "System.InvalidOperationException", Shape.Exception
         "System.Collections.Generic.KeyNotFoundException", Shape.Exception
         "System.DivideByZeroException", Shape.Exception
+        "System.InvalidCastException", Shape.Exception
         "System.Object", Shape.Opaque
         "Microsoft.FSharp.Core.Unit", Shape.Int32(0, false)
     ]
@@ -99,6 +105,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
     let types = ResizeArray<WTypeDeclEntry>()
     let memo = Dictionary<string, int>()
     let unions = Dictionary<string, UnionLayout>()
+    let exceptionKinds = Dictionary<Stamp, int>()
 
     let add name definition =
         types.Add { Name = $"{name}_{types.Count}"; Def = definition }
@@ -131,6 +138,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | TType_tuple(_, elements) -> Shape.Tuple elements
         | TType_fun(domain, codomain, _) -> Shape.Function(domain, codomain)
         | ty when isArray1DTy g ty -> Shape.Array(destArrayTy g ty)
+        | TType_app(tcref, args, _) when (interfaces.Contains(fullName tcref)) -> Shape.Object(tcref, args)
         | TType_app(tcref, args, _) ->
             let tcref =
                 match redirect tcref with
@@ -142,6 +150,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | _ when tcref.IsUnionTycon -> Shape.Union(tcref, args)
             | _ when tcref.IsRecordTycon -> Shape.Record(tcref, args)
             | _ when tcref.IsFSharpException -> Shape.Exception
+            | _ when tcref.Deref.IsFSharpClassTycon || tcref.IsFSharpInterfaceTycon -> Shape.Object(tcref, args)
             | _ -> unsupported tcref.Range "the type %s" (fullName tcref)
         | TType_ucase(ucref, args) -> Shape.Union(ucref.TyconRef, args)
         | TType_forall(_, body) -> this.Shape body
@@ -167,6 +176,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             else
                 $"{tcref.LogicalName}@{tcref.Stamp}<{this.Keys args}>"
         | Shape.Exception -> "exn"
+        | Shape.Object(tcref, args) ->
+            if args.IsEmpty then fullName tcref else $"{fullName tcref}<{this.Keys args}>"
         | Shape.Opaque -> "o"
 
     member this.Keys(tys: TType list) =
@@ -185,6 +196,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | Shape.Record(tcref, args) -> WType.Ref(this.RecordType(tcref, args), true)
         | Shape.Union(tcref, args) -> WType.Ref((this.Union(tcref, args)).Base, true)
         | Shape.Exception -> WType.Ref(this.ExceptionType, true)
+        | Shape.Object _ -> WType.Ref(this.ObjectType, true)
         | Shape.Opaque -> WType.AnyRef
 
     member this.ArrayTypeOf(element: WType) : int =
@@ -200,6 +212,17 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
     member _.ExceptionType: int =
         getOrAdd "exn" "exn" (fun () ->
             WTypeDef.Struct([ field "kind" WType.I32 false; field "message" (WType.Ref(StringTypeIdx, true)) false ], None))
+
+    /// The kind that tells the values of one F# exception from all others.  The struct type cannot: WebAssembly GC
+    /// identifies types of the same structure, so two exceptions with the same fields are one type to `ref.test`.
+    member _.ExceptionKind(tcref: TyconRef) : int =
+        match exceptionKinds.TryGetValue tcref.Stamp with
+        | true, kind -> kind
+        | _ ->
+            // the kinds below are those of the .NET exception types
+            let kind = 16 + exceptionKinds.Count
+            exceptionKinds[tcref.Stamp] <- kind
+            kind
 
     /// an F# exception: the base and its own fields
     member this.ExceptionCase(tcref: TyconRef) : int * WType list =
@@ -240,6 +263,71 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
             define index (WTypeDef.Struct(fields, None))
             index
+
+    /// the number of the object's type: the root of all class instances and object expressions
+    member _.ObjectType: int =
+        getOrAdd "object" "object" (fun () -> WTypeDef.Struct([ field "type" WType.I32 false ], None))
+
+    /// The base class of an F# class, when it has one below `obj`
+    member _.BaseClass(tcref: TyconRef, args: TType list) : (TyconRef * TType list) option =
+        match tcref.TypeContents.tcaug_super with
+        | Some ty ->
+            match stripTyEqns g (instType (mkTyparInst tcref.Typars args) ty) with
+            | TType_app(super, superArgs, _) when not (isObjTyAnyNullness g ty) -> Some(super, superArgs)
+            | _ -> None
+        | None -> None
+
+    /// the fields of a class, those of its base classes first
+    member this.ClassFields(tcref: TyconRef, args: TType list) : (string * TType) list =
+        let inherited =
+            match this.BaseClass(tcref, args) with
+            | Some(super, superArgs) -> this.ClassFields(super, superArgs)
+            | None -> []
+
+        // all instance fields: those a constructor parameter becomes are compiler generated
+        inherited
+        @ [
+            for f in tcref.AllInstanceFieldsAsList -> f.LogicalName, this.Instantiate(tcref, args, f.FormalType)
+        ]
+
+    /// the index of a class's own field in its struct
+    member this.ClassField(tcref: TyconRef, args: TType list, name: string) : int =
+        let inherited =
+            match this.BaseClass(tcref, args) with
+            | Some(super, superArgs) -> this.ClassFields(super, superArgs).Length
+            | None -> 0
+
+        1 + inherited + (tcref.AllInstanceFieldsAsList |> List.findIndex (fun f -> f.LogicalName = name))
+
+    member this.ClassType(tcref: TyconRef, args: TType list) : int =
+        let key = "class:" + this.Key(TType_app(tcref, args, g.knownWithoutNull))
+
+        match memo.TryGetValue key with
+        | true, index -> index
+        | _ ->
+            let super =
+                match this.BaseClass(tcref, args) with
+                | Some(super, superArgs) -> this.ClassType(super, superArgs)
+                | None -> this.ObjectType
+
+            let fields =
+                [
+                    field "type" WType.I32 false
+                    // mutable to WebAssembly, also where F# is not: the constructor writes them after the allocation
+                    yield! [ for name, ty in this.ClassFields(tcref, args) -> field name (this.WType ty) true ]
+                ]
+
+            getOrAdd key tcref.LogicalName (fun () -> WTypeDef.Struct(fields, Some super))
+
+    /// the struct of an object expression: the fields of its base class, then what it captures
+    member this.ExpressionType(super: int, fields: (string * WType * bool) list) : int =
+        let shape = fields |> List.map (fun (_, ty, isMutable) -> $"{wTypeKey ty}{isMutable}") |> String.concat ","
+
+        getOrAdd $"expression:{super}:{shape}" "expression" (fun () ->
+            WTypeDef.Struct(
+                field "type" WType.I32 false :: [ for name, ty, isMutable in fields -> field name ty isMutable ],
+                Some super
+            ))
 
     member this.CaseTypes(tcref: TyconRef, args: TType list, case: UnionCase) : TType list =
         [ for f in case.RecdFields -> this.Instantiate(tcref, args, f.FormalType) ]

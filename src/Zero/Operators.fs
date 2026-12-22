@@ -29,9 +29,8 @@ module Kind =
     [<Literal>]
     let DivideByZero = 5
 
-    /// an F# exception: told apart by its struct type
     [<Literal>]
-    let FSharp = 8
+    let InvalidCast = 6
 
     /// the kinds a .NET exception type stands for, itself and what derives from it
     let ofType (fullName: string) =
@@ -41,6 +40,7 @@ module Kind =
         | "System.InvalidOperationException" -> Some [ InvalidOperation ]
         | "System.Collections.Generic.KeyNotFoundException" -> Some [ KeyNotFound ]
         | "System.DivideByZeroException" -> Some [ DivideByZero ]
+        | "System.InvalidCastException" -> Some [ InvalidCast ]
         | _ -> None
 
 /// wraps a result of `byte`, `int16` and the like back into its range
@@ -191,7 +191,8 @@ type Operators(layout: Layout, ir: ModuleBuilder, runtime: string -> WExpr list 
         | Shape.Float32
         | Shape.Float64 -> compare WCompareOp.Eq a b
         | Shape.String -> runtime "equalStrings" [ a; b ]
-        | Shape.Exception -> compare WCompareOp.RefEq a b
+        | Shape.Exception
+        | Shape.Object _ -> compare WCompareOp.RefEq a b
         | Shape.Function _ -> unsupported m "equality of functions"
         | Shape.Opaque -> unsupported m "equality of values whose type is not known (obj)"
         | shape -> WExpr.Call(this.Equality(m, ty, shape), [ a; b ], WType.I32)

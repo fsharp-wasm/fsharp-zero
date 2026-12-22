@@ -192,6 +192,7 @@ let private exceptionName (kind: int) =
     | 3 -> "System.Collections.Generic.KeyNotFoundException"
     | 4 -> "System.ArgumentNullException"
     | 5 -> "System.DivideByZeroException"
+    | 6 -> "System.InvalidCastException"
     | _ -> "System.Exception"
 
 /// what .NET prints for an exception nobody caught, and its exit code on Unix

@@ -16,6 +16,10 @@ type Host =
     {
         Call: string -> TType list -> WExpr list -> WExpr
         Closure: TType -> TType -> (WExpr -> WExpr) -> WExpr
+        /// the virtual `ToString` of an object
+        ToString: WExpr -> WExpr
+        /// the `ToString` a record or union declares itself
+        Override: TType -> WExpr -> WExpr option
     }
 
 type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, host: Host) =
@@ -45,6 +49,11 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
 
     /// `string x`, `%O`, `{x}`
     member this.Text(m: range, ty: TType, value: WExpr) : WExpr =
+        match host.Override ty value with
+        | Some text -> text
+        | None -> this.Plain(m, ty, value)
+
+    member private this.Plain(m: range, ty: TType, value: WExpr) : WExpr =
         match layout.Shape ty with
         | _ when typeEquiv g ty g.char_ty -> call "charToString" [ value ]
         | _ when typeEquiv g ty g.bool_ty -> call "boolToString" [ value ]
@@ -71,6 +80,7 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
                     )
             )
         | Shape.Exception -> WExpr.StructGet(value, 1, text)
+        | Shape.Object _ -> host.ToString value
         | Shape.Tuple _
         | Shape.Record _
         | Shape.Union _ -> this.Pretty(m, ty, value)
@@ -105,6 +115,7 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
         | Shape.Float64 as shape ->
             call "number" [ this.Float(shape, value); ir.Literal(if shape.WFloat = WType.F32 then "f" else "") ]
         | Shape.Exception -> WExpr.StructGet(value, 1, text)
+        | Shape.Object _ -> host.ToString value
         | Shape.Function _
         | Shape.Opaque -> unsupported m "%%A of a function or of a value whose type is not known"
         | shape ->
