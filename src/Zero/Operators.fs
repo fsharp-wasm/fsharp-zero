@@ -29,6 +29,20 @@ module Kind =
     [<Literal>]
     let DivideByZero = 5
 
+    /// an F# exception: told apart by its struct type
+    [<Literal>]
+    let FSharp = 8
+
+    /// the kinds a .NET exception type stands for, itself and what derives from it
+    let ofType (fullName: string) =
+        match fullName with
+        | "System.ArgumentException" -> Some [ Argument; ArgumentNull ]
+        | "System.ArgumentNullException" -> Some [ ArgumentNull ]
+        | "System.InvalidOperationException" -> Some [ InvalidOperation ]
+        | "System.Collections.Generic.KeyNotFoundException" -> Some [ KeyNotFound ]
+        | "System.DivideByZeroException" -> Some [ DivideByZero ]
+        | _ -> None
+
 /// wraps a result of `byte`, `int16` and the like back into its range
 let normalize (bits: int) (signed: bool) (e: WExpr) =
     match bits with

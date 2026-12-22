@@ -4,4 +4,13 @@ import { WASI } from 'node:wasi';
 
 const wasi = new WASI({ version: 'preview1', returnOnExit: true });
 const module = await WebAssembly.compile(await readFile(process.argv[2]));
-process.exitCode = wasi.start(await WebAssembly.instantiate(module, wasi.getImportObject()));
+const instance = await WebAssembly.instantiate(module, wasi.getImportObject());
+
+try {
+    process.exitCode = wasi.start(instance);
+} catch (error) {
+    if (!(error instanceof WebAssembly.RuntimeError)) throw error;
+    // a trap is an abort, as an unhandled exception is under .NET
+    console.error(error.message);
+    process.exitCode = 134;
+}

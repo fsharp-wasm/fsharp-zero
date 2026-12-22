@@ -49,7 +49,8 @@ for source in "${cases[@]}"; do
         problem="fsz: $(head -3 "$out/$name.fsz")"
     else
         echo "$config" >"$out/$name.runtimeconfig.json"
-        "$dotnet" "$out/$name.dll" >"$out/$name.net" 2>/dev/null
+        # in a subshell, so that the shell does not report an abort of its own
+        ("$dotnet" "$out/$name.dll" >"$out/$name.net"; exit $?) 2>/dev/null
         expected=$?
         for engine in "${engines[@]}"; do
             run_wasm "$engine" "$out/$name.wasm" >"$out/$name.$engine" 2>"$out/$name.$engine.err"

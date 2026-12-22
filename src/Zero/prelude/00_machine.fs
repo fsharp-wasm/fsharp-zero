@@ -10,6 +10,8 @@ let memorySize () : int = instruction ()
 let memoryGrow (pages: int) : int = instruction ()
 let fdWrite (fd: int) (iovs: int) (count: int) (written: int) : int = instruction ()
 let procExit (code: int) : unit = instruction ()
+/// a trap: the host reports the program as aborted
+let abort () : unit = instruction ()
 
 /// a string and a `char[]` are the same array: these two do not copy, so the array must not be changed afterwards
 let asString (chars: char[]) : string = instruction ()
@@ -17,3 +19,10 @@ let asChars (text: string) : char[] = instruction ()
 let copyChars (source: char[]) (sourceIndex: int) (target: char[]) (targetIndex: int) (count: int) : unit = instruction ()
 
 let float64Bits (value: float) : int64 = instruction ()
+
+/// the zero of a number type
+let zero<'T> () : 'T = instruction ()
+
+/// the kind of an exception, and the construction of the one kind F# code cannot name without System types
+let exceptionKind (error: exn) : int = instruction ()
+let keyNotFound<'T> (message: string) : 'T = instruction ()

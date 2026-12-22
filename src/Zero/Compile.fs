@@ -19,6 +19,7 @@ open WasmGc.Core.AST
 open FSharp.Zero.Wasm.Layout
 open FSharp.Zero.Wasm.Ir
 open FSharp.Zero.Wasm.Operators
+open FSharp.Zero.Wasm.Printer
 
 /// A module binding, a member, or a lifted local function
 [<NoEquality; NoComparison>]
@@ -114,6 +115,18 @@ type Compiler(g: TcGlobals) as this =
         )
 
     let ops = Operators(layout, ir, fun name args -> this.Runtime(name, args))
+
+    let printer =
+        Printer(
+            g,
+            layout,
+            ir,
+            ops,
+            {
+                Call = fun name types args -> this.Runtime(name, types, args)
+                Closure = fun argument result body -> this.Closure(argument, result, [], fun _ x -> body x)
+            }
+        )
 
     let functions = Dictionary<Stamp, Function>()
     let library = Dictionary<struct (string * string), Function>()
@@ -344,12 +357,19 @@ type Compiler(g: TcGlobals) as this =
         }
 
     /// A function of the runtime library, by name
-    member this.Runtime(name: string, arguments: WExpr list) : WExpr =
-        match library.TryGetValue(struct ("Runtime", name)) with
-        | true, fn ->
-            let callee = this.CalleeOf(this.EmptyEnv, fn, [])
-            callee.Invoke false arguments
-        | _ -> unsupported noRange "the runtime library has no function %s" name
+    member this.Runtime(name: string, types: TType list, arguments: WExpr list) : WExpr =
+        let fn =
+            [ "Runtime"; "Float"; "Pretty" ]
+            |> List.tryPick (fun container ->
+                match library.TryGetValue(struct (container, name)) with
+                | true, fn -> Some fn
+                | _ -> None)
+            |> Option.defaultWith (fun () -> unsupported noRange "the runtime library has no function %s" name)
+
+        let callee = this.CalleeOf(this.EmptyEnv, fn, types)
+        callee.Invoke false arguments
+
+    member this.Runtime(name: string, arguments: WExpr list) : WExpr = this.Runtime(name, [], arguments)
 
     member private _.EmptyEnv: Env =
         {
@@ -435,8 +455,16 @@ type Compiler(g: TcGlobals) as this =
         else
             match library.TryGetValue(struct (container, name)) with
             | true, fn ->
+                let (ValReprInfo(_, groups, _)) = arityOfVal vref.Deref
+                // a property's getter takes a unit, which the library's function does not
+                let getter = vref.IsMember && groups.Length > 0 && List.isEmpty (List.last groups)
+
                 // the prelude's type parameters are found by matching its signature against FSharp.Core's
-                let actual = this.ValType(vref, typeArguments)
+                let actual =
+                    match this.ValType(vref, typeArguments) with
+                    | TType_fun(self, TType_fun(_, result, _), flags) when getter -> TType_fun(self, result, flags)
+                    | actual -> actual
+
                 let found = Dictionary<Stamp, TType>()
                 this.Match(fn.Val.Type, actual, found)
 
@@ -447,6 +475,12 @@ type Compiler(g: TcGlobals) as this =
                             | true, ty -> ty
                             | _ -> g.obj_ty_ambivalent
                     ]
+
+                let arguments =
+                    if getter && arguments.Length >= groups.Length then
+                        List.removeAt (groups.Length - 1) arguments
+                    else
+                        arguments
 
                 this.Apply(env, this.CalleeOf(env, fn, typeArguments), arguments)
             | _ -> this.Intrinsic(env, container, name, vref, typeArguments, arguments, m)
@@ -515,13 +549,13 @@ type Compiler(g: TcGlobals) as this =
                 Prefix = []
                 Groups = groups
                 Result = result
-                Invoke = fun _ values -> this.Primitive(env, container, name, parameters, result, values, m)
+                Invoke = fun _ values -> this.Primitive(env, container, name, typeArguments, parameters, result, values, m)
             }
 
         this.Apply(env, callee, arguments)
 
     member private this.Primitive
-        (env: Env, container: string, name: string, types: TType list, result: TType, values: WExpr list, m: range)
+        (env: Env, container: string, name: string, typeArguments: TType list, types: TType list, result: TType, values: WExpr list, m: range)
         : WExpr =
         let shape i = layout.Shape types[i]
         let resultShape () = layout.Shape result
@@ -537,6 +571,10 @@ type Compiler(g: TcGlobals) as this =
         | "Wasm", "memoryGrow", [ pages ] -> WExpr.MemoryGrow pages
         | "Wasm", "fdWrite", _ -> WExpr.Call("fd_write", values, WType.I32)
         | "Wasm", "procExit", _ -> effect (WExpr.Call("proc_exit", values, WType.Void))
+        // the IR has no `unreachable`: a cast of null to a non-null type traps the same way
+        | "Wasm", "abort", _ ->
+            let never = layout.ExceptionType
+            effect (WExpr.Cast(defaultOf (WType.Ref(never, true)), WType.Ref(never, false)))
         | "Wasm", ("asString" | "asChars"), [ value ] -> value
         | "Wasm", "copyChars", _ ->
             ir.BindAll(
@@ -548,6 +586,9 @@ type Compiler(g: TcGlobals) as this =
                     | _ -> unsupported m "copyChars"
             )
         | "Wasm", "float64Bits", [ value ] -> WExpr.Unary(WUnaryOp.ReinterpretF64ToI64, value, WType.I64)
+        | "Wasm", "zero", _ -> defaultOf (resultType ())
+        | "Wasm", "exceptionKind", [ exn ] -> WExpr.StructGet(exn, 0, WType.I32)
+        | "Wasm", "keyNotFound", [ message ] -> ops.Raise(Kind.KeyNotFound, message)
 
         | _,
           ("op_Addition" | "op_Subtraction" | "op_Multiply" | "op_Division" | "op_Modulus" | "op_BitwiseAnd" | "op_BitwiseOr" | "op_ExclusiveOr"),
@@ -601,7 +642,9 @@ type Compiler(g: TcGlobals) as this =
         | _,
           ("int" | "int32" | "int64" | "uint32" | "uint64" | "byte" | "sbyte" | "int16" | "uint16" | "char" | "float" | "double" | "float32" | "single" | "nativeint" | "unativeint" | "uint8" | "int8" | "uint"),
           [ a ] -> ops.Convert(m, resultShape (), shape 0, a)
-        | _, "string", [ a ] -> this.Show(types[0], a, m)
+        | _, "string", [ a ] -> printer.Text(m, types[0], a)
+        | "IntrinsicFunctions", ("TypeTestGeneric" | "TypeTestFast"), [ a ] -> this.TypeTest(a, typeArguments.Head, m)
+        | "IntrinsicFunctions", ("UnboxGeneric" | "UnboxFast"), [ a ] when exprWType a = resultType () -> a
         | _, "ignore", [ a ] -> effect a
         | _, "id", [ a ] -> a
         | _, "fst", [ a ] -> WExpr.StructGet(a, 0, resultType ())
@@ -655,18 +698,23 @@ type Compiler(g: TcGlobals) as this =
         | Shape.Record(tcref, args) -> tcref, args
         | _ -> unsupported m "a reference cell of this type"
 
-    /// `string x`
-    member this.Show(ty: TType, value: WExpr, m: range) : WExpr =
-        match layout.Shape ty with
-        | _ when typeEquiv g ty g.char_ty -> this.Runtime("charToString", [ value ])
-        | _ when typeEquiv g ty g.bool_ty -> this.Runtime("boolToString", [ value ])
-        | Shape.String ->
-            ir.Bind(value, fun s -> WExpr.If(WExpr.RefIsNull s, ir.Literal "", s, stringType))
-        | Shape.Int32(bits, signed) when bits > 0 ->
-            let wide = ops.Convert(m, Shape.Int64 signed, Shape.Int32(bits, signed), value)
-            this.Runtime((if signed then "int64ToString" else "uint64ToString"), [ wide ])
-        | Shape.Int64 signed -> this.Runtime((if signed then "int64ToString" else "uint64ToString"), [ value ])
-        | _ -> unsupported m "the text of a value of this type"
+    /// whether the value (an exception) is of the type
+    member private this.TypeTest(value: WExpr, target: TType, m: range) : WExpr =
+        match layout.Shape target, stripTyEqns g target with
+        | Shape.Exception, TType_app(tcref, _, _) when tcref.IsFSharpException ->
+            let index, _ = layout.ExceptionCase tcref
+            WExpr.RefTest(value, WType.Ref(index, true))
+        | Shape.Exception, TType_app(tcref, _, _) ->
+            match Kind.ofType (fullName tcref) with
+            | None -> isZero (WExpr.RefIsNull value)
+            | Some kinds ->
+                ir.Bind(
+                    value,
+                    fun value ->
+                        let kind = WExpr.StructGet(value, 0, WType.I32)
+                        (i32 0, kinds) ||> List.fold (fun any k -> orElse (equalsI32 kind (i32 k)) any)
+                )
+        | _ -> unsupported m "a type test of this kind"
 
     // ── printf ───────────────────────────────────────────────────────────────
 
@@ -813,7 +861,8 @@ type Compiler(g: TcGlobals) as this =
             let fixed' = this.Runtime("floatToFixed", [ value; i32 (defaultArg hole.Precision 6) ])
             this.Runtime("formatNumber", [ fixed'; flags; width ])
         | 'O'
-        | 'P' -> text (this.Show(ty, value, m))
+        | 'P' -> text (printer.Text(m, ty, value))
+        | 'A' -> text (printer.Pretty(m, ty, value))
         | kind -> unsupported m "%%%c for this type" kind
 
     // ── expressions ──────────────────────────────────────────────────────────
@@ -1100,6 +1149,8 @@ type Compiler(g: TcGlobals) as this =
                             this.Runtime("equalStrings", [ scrutinee; ir.Literal text ])
                         | DecisionTreeTest.Const c -> compare WCompareOp.Eq scrutinee (this.Constant(c, inputType, m))
                         | DecisionTreeTest.IsNull -> WExpr.RefIsNull scrutinee
+                        | DecisionTreeTest.IsInst(_, target) ->
+                            this.TypeTest(scrutinee, this.Instantiate(env, target), m)
                         | DecisionTreeTest.ArrayLength(length, _) ->
                             WExpr.If(
                                 WExpr.RefIsNull scrutinee,
@@ -1107,7 +1158,7 @@ type Compiler(g: TcGlobals) as this =
                                 equalsI32 (WExpr.ArrayLen scrutinee) (i32 length),
                                 WType.I32
                             )
-                        | _ -> unsupported m "this pattern (type tests and others are not compiled yet)")
+                        | _ -> unsupported m "this pattern")
         )
 
     member private this.Loop(condition: unit -> WExpr, body: WExpr list) : WExpr =
@@ -1277,6 +1328,24 @@ type Compiler(g: TcGlobals) as this =
             let values = values ()
             let ty = layout.TupleType(List.map layout.WType types)
             WExpr.StructNew(ty, values, WType.Ref(ty, true))
+        | TOp.ExnConstr tcref, _ ->
+            let index, _ = layout.ExceptionCase tcref
+            let fieldTypes = [ for f in tcref.TrueInstanceFieldsAsList -> f.FormalType ]
+
+            ir.BindAll(
+                values (),
+                fun values ->
+                    let message = printer.Applied(m, tcref.LogicalName, List.zip fieldTypes values)
+
+                    WExpr.StructNew(
+                        index,
+                        i32 Kind.FSharp :: message :: values,
+                        WType.Ref(layout.ExceptionType, true)
+                    )
+            )
+        | TOp.ExnFieldGet(tcref, i), [ exn ] ->
+            let index, fields = layout.ExceptionCase tcref
+            WExpr.StructGet(WExpr.Cast(value exn, WType.Ref(index, true)), i + 2, fields[i])
         | TOp.UnionCase ucref, _ ->
             let union = unionOf ucref
             let index, _ = union.Cases[ucref.Index]
@@ -1379,7 +1448,7 @@ type Compiler(g: TcGlobals) as this =
 
             ir.BindAll(
                 values (),
-                fun values -> this.Primitive(env, "Operators", info.MemberLogicalName, types, result, values, m)
+                fun values -> this.Primitive(env, "Operators", info.MemberLogicalName, [], types, result, values, m)
             )
         | _ -> unsupported m "%s" (op.ToString())
 
@@ -1439,6 +1508,17 @@ type Compiler(g: TcGlobals) as this =
             | I_stelem_any _, (value, _) :: (index, _) :: (array, _) :: rest ->
                 (effect (WExpr.ArraySet(array, index, value)), g.unit_ty) :: rest
             | I_throw, (exn, _) :: rest -> (WExpr.Throw exn, g.unit_ty) :: rest
+            | I_isinst _, (value, _) :: rest ->
+                let target = returns.Head
+
+                let cast =
+                    ir.Bind(
+                        value,
+                        fun value ->
+                            WExpr.If(this.TypeTest(value, target, m), value, defaultOf (layout.WType target), layout.WType target)
+                    )
+
+                (cast, target) :: rest
             | _ -> unsupported m "the IL instruction %A" instruction
 
         match List.fold step pushed instructions with
@@ -1471,6 +1551,14 @@ type Compiler(g: TcGlobals) as this =
             this.Runtime("concatAll", [ parts ])
         | "System.Exception", ".ctor", [ message ] -> newException Kind.Failure message
         | "System.ArgumentException", ".ctor", [ message ] -> newException Kind.Argument message
+        | "System.ArgumentException", ".ctor", [ message; parameter ] ->
+            let parts = [ message; ir.Literal " (Parameter '"; parameter; ir.Literal "')" ]
+            let strings = layout.ArrayTypeOf stringType
+
+            newException
+                Kind.Argument
+                (this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ]))
+        | "System.ArgumentNullException", ".ctor", [ parameter ] -> newException Kind.ArgumentNull parameter
         | "System.InvalidOperationException", ".ctor", [ message ] -> newException Kind.InvalidOperation message
         | "System.Collections.Generic.KeyNotFoundException", ".ctor", [ message ] ->
             newException Kind.KeyNotFound message

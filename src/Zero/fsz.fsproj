@@ -33,6 +33,7 @@
     <Compile Include="Format.fs" />
     <Compile Include="Ir.fs" />
     <Compile Include="Operators.fs" />
+    <Compile Include="Printer.fs" />
     <Compile Include="Compile.fs" />
     <Compile Include="Frontend.fs" />
     <Compile Include="Program.fs" />

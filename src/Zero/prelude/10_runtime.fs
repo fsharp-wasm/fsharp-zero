@@ -197,4 +197,4 @@ let private exceptionName (kind: int) =
 /// what .NET prints for an exception nobody caught, and its exit code on Unix
 let unhandled (kind: int) (message: string) : unit =
     writeLine 2 (concatAll [| "Unhandled exception. "; exceptionName kind; ": "; message |])
-    Wasm.procExit 134
+    Wasm.abort ()

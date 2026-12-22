@@ -61,6 +61,11 @@ let private primitives =
         "System.Double", Shape.Float64
         "System.String", Shape.String
         "System.Exception", Shape.Exception
+        "System.ArgumentException", Shape.Exception
+        "System.ArgumentNullException", Shape.Exception
+        "System.InvalidOperationException", Shape.Exception
+        "System.Collections.Generic.KeyNotFoundException", Shape.Exception
+        "System.DivideByZeroException", Shape.Exception
         "System.Object", Shape.Opaque
         "Microsoft.FSharp.Core.Unit", Shape.Int32(0, false)
     ]
@@ -195,6 +200,21 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
     member _.ExceptionType: int =
         getOrAdd "exn" "exn" (fun () ->
             WTypeDef.Struct([ field "kind" WType.I32 false; field "message" (WType.Ref(StringTypeIdx, true)) false ], None))
+
+    /// an F# exception: the base and its own fields
+    member this.ExceptionCase(tcref: TyconRef) : int * WType list =
+        let fields = [ for f in tcref.TrueInstanceFieldsAsList -> this.WType f.FormalType ]
+
+        let index =
+            getOrAdd $"exn:{tcref.Stamp}" tcref.LogicalName (fun () ->
+                let own = [ for i, ty in List.indexed fields -> field $"_{i}" ty false ]
+
+                WTypeDef.Struct(
+                    [ field "kind" WType.I32 false; field "message" (WType.Ref(StringTypeIdx, true)) false ] @ own,
+                    Some this.ExceptionType
+                ))
+
+        index, fields
 
     member private this.Instantiate(tcref: TyconRef, args: TType list, ty: TType) =
         instType (mkTyparInst (tcref.Typars) args) ty

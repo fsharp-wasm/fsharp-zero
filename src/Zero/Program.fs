@@ -1,8 +1,12 @@
 /// fsz build <file.fs>... [-o app.wasm] [--wat]
+/// fsz dump  <file.fs>...      the typed tree the back end sees, one binding after the other
 module internal FSharp.Zero.Wasm.Program
 
 open System
 open System.IO
+open FSharp.Compiler.Text
+open FSharp.Compiler.TypedTree
+open FSharp.Compiler.TypedTreeOps
 open FSharp.Zero.Wasm.Layout
 
 [<NoEquality; NoComparison>]
@@ -14,7 +18,7 @@ type private Options =
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]"
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz dump <file.fs>..."
     2
 
 let rec private parse (options: Options) (arguments: string list) =
@@ -59,6 +63,30 @@ let private build (options: Options) =
             eprintfn "%s(%d,%d): fsz does not compile yet: %s" range.FileName range.StartLine (range.StartColumn + 1) what
             1
 
+let private dump (sources: string list) =
+    let rec contents definitions =
+        match definitions with
+        | TMDefs definitions -> List.iter contents definitions
+        | TMDefLet(TBind(v, body, _), _) -> printfn "let %s = %s" v.LogicalName (LayoutRender.showL (DebugPrint.exprL body))
+        | TMDefDo(body, _) -> printfn "do %s" (LayoutRender.showL (DebugPrint.exprL body))
+        | TMDefRec(bindings = bindings) ->
+            for binding in bindings do
+                match binding with
+                | ModuleOrNamespaceBinding.Binding binding -> contents (TMDefLet(binding, Range.range0))
+                | ModuleOrNamespaceBinding.Module(_, inner) -> contents inner
+        | TMDefOpens _ -> ()
+
+    match Frontend.check sources with
+    | Error errors ->
+        errors |> List.iter (eprintfn "%O")
+        1
+    | Ok checkedProgram ->
+        for CheckedImplFile(contents = definitions), isLibrary in checkedProgram.Files do
+            if not isLibrary then
+                contents definitions
+
+        0
+
 [<EntryPoint>]
 let main argv =
     match List.ofArray argv with
@@ -74,4 +102,5 @@ let main argv =
         with
         | Some options -> build options
         | None -> usage ()
+    | "dump" :: (_ :: _ as sources) -> dump sources
     | _ -> usage ()
