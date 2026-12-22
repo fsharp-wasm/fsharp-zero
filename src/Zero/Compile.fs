@@ -86,22 +86,28 @@ let rec private strip (e: Expr) =
     | Expr.DebugPoint(_, inner) -> strip inner
     | _ -> e
 
+/// without the type variables inference left open, which nothing depends on
+let rec private unchoose (e: Expr) =
+    match strip e with
+    | Expr.TyChoose(_, body, _) -> unchoose body
+    | e -> e
+
 /// The type parameters and argument groups of a function expression
 let private parts (e: Expr) =
     let rec lambdas (e: Expr) =
-        match strip e with
+        match unchoose e with
         | Expr.Lambda(_, _, _, vals, body, _, _) ->
             let groups, body = lambdas body
             vals :: groups, body
         | _ -> [], e
 
-    match strip e with
+    match unchoose e with
     | Expr.TyLambda(_, typars, body, _, _) -> typars, lambdas body
     | _ -> [], lambdas e
 
 /// `this` of a constructor and `base`, which the outermost lambda of a member carries
 let rec private receivers (e: Expr) =
-    match strip e with
+    match unchoose e with
     | Expr.TyLambda(_, _, body, _, _) -> receivers body
     | Expr.Lambda(_, self, baseVal, _, _, _, _) -> self, baseVal
     | _ -> None, None
@@ -155,7 +161,13 @@ type Compiler(g: TcGlobals) as this =
         )
 
     let ops =
-        Operators(layout, ir, (fun name args -> this.Runtime(name, args)), (fun ty -> this.Collection ty))
+        Operators(
+            layout,
+            ir,
+            (fun name args -> this.Runtime(name, args)),
+            (fun ty -> this.Collection ty),
+            (fun ty name -> this.Custom(ty, name))
+        )
 
     let printer =
         Printer(
@@ -167,7 +179,8 @@ type Compiler(g: TcGlobals) as this =
                 Call = fun name types args -> this.Runtime(name, types, args)
                 Closure = fun argument result body -> this.Closure(argument, result, [], fun _ x -> body x)
                 ToString = fun value -> this.ToString(value, false)
-                Override = fun ty value -> this.OwnToString(ty, value)
+                Override = fun ty value -> this.Override(ty, "ToString") |> Option.map (fun call -> call value unitValue)
+                Pretty = fun value -> this.PrettyObject value
             }
         )
 
@@ -595,30 +608,196 @@ type Compiler(g: TcGlobals) as this =
 
     // ── objects ──────────────────────────────────────────────────────────────
 
-    /// records and unions are sealed: their own `ToString` is called directly
-    member private this.OwnToString(ty: TType, value: WExpr) : WExpr option =
+    /// records and unions are sealed: their own overrides (`ToString`, `Equals`, `CompareTo`) are called directly
+    member private this.Override(ty: TType, name: string) : (WExpr -> WExpr -> WExpr) option =
         match stripTyEqnsAndMeasureEqns g ty with
         | TType_app(tcref, args, _) when tcref.IsUnionTycon || tcref.IsRecordTycon ->
             tcref.MembersOfFSharpTyconSorted
             |> List.tryPick (fun vref ->
                 match vref.MemberInfo, functions.TryGetValue(identity g vref.Deref) with
-                | Some info, (true, fn) when info.MemberFlags.IsOverrideOrExplicitImpl && vref.LogicalName = "ToString" ->
-                    let callee = this.CalleeOf(this.EmptyEnv, fn, args)
-                    Some(callee.Invoke false [ value; unitValue ])
+                | Some info, (true, fn) when info.MemberFlags.IsOverrideOrExplicitImpl && vref.LogicalName = name ->
+                    Some(fun value argument -> (this.CalleeOf(this.EmptyEnv, fn, args)).Invoke false [ value; argument ])
                 | _ -> None)
         | _ -> None
 
-    member private this.ToString(value: WExpr, tail: bool) : WExpr =
-        let slot =
-            {
-                Owner = layout.Key g.obj_ty_ambivalent
-                Name = "ToString"
-                MethodArgs = []
-                Parameters = [ WType.I32 ]
-                Result = stringType
-            }
+    /// equality or order a type defines itself, or that only the value knows (`obj`)
+    member private this.Custom(ty: TType, name: string) : (WExpr -> WExpr -> WExpr) option =
+        match layout.Shape ty with
+        | Shape.Opaque when name = "Equals" ->
+            Some(fun a b ->
+                ir.Bind(
+                    a,
+                    fun a ->
+                        ir.Bind(
+                            b,
+                            fun b ->
+                                WExpr.If(
+                                    WExpr.RefIsNull a,
+                                    WExpr.RefIsNull b,
+                                    objects.Dispatch(this.EqualsSlot, a, [ b ], false),
+                                    WType.I32
+                                )
+                        )
+                ))
+        | _ ->
+            this.Override(ty, name)
+            |> Option.map (fun call -> fun a b -> call a (this.Box(ty, b)))
 
-        objects.Dispatch(slot, value, [ unitValue ], tail)
+    // ── obj ──────────────────────────────────────────────────────────────────
+
+    member private _.ObjectSlot(owner: string, name: string, parameters: WType list, result: WType) : Slot =
+        { Owner = owner; Name = name; MethodArgs = []; Parameters = parameters; Result = result }
+
+    member private this.ToStringSlot =
+        this.ObjectSlot(layout.Key g.obj_ty_ambivalent, "ToString", [ WType.I32 ], stringType)
+
+    member private this.EqualsSlot =
+        this.ObjectSlot(layout.Key g.obj_ty_ambivalent, "Equals", [ WType.AnyRef ], WType.I32)
+
+    /// not a method of .NET: what `%A` shows of a value whose type only the value knows
+    member private this.PrettySlot = this.ObjectSlot("%A", "Pretty", [], stringType)
+
+    /// A value that is not an object already, as one: its number and itself. `(type number, struct)`
+    member private this.BoxType(ty: TType) : int * int =
+        let shape = layout.ExpressionType(layout.ObjectType, [ "value", layout.WType ty, false ])
+        let key = "box:" + layout.Key ty
+
+        match classNumbers.TryGetValue key with
+        | true, number -> number, shape
+        | _ ->
+            let declared =
+                match stripTyEqns g ty with
+                | TType_app(tcref, args, _) when tcref.IsRecordTycon || tcref.IsUnionTycon -> Some(tcref, args)
+                | _ -> None
+
+            let kinds =
+                layout.Key ty
+                :: [
+                    match declared with
+                    | Some(tcref, args) ->
+                        for implemented in tcref.ImmediateInterfaceTypesOfFSharpTycon do
+                            yield! this.InterfaceKinds(instType (mkTyparInst tcref.Typars args) implemented)
+                    | None -> ()
+                ]
+
+            let unbox self =
+                WExpr.StructGet(WExpr.Cast(self, WType.Ref(shape, true)), 1, layout.WType ty)
+
+            // what every value answers to, unless its type says otherwise
+            let universal (slot: Slot) : Implementation option =
+                match slot.Owner = this.ToStringSlot.Owner, slot.Name with
+                | true, "ToString" -> Some(fun self _ -> printer.Text(noRange, ty, unbox self))
+                | true, "Equals" ->
+                    Some(fun self arguments ->
+                        let other = arguments.Head
+
+                        WExpr.If(
+                            objects.Is(layout.Key ty, other),
+                            ops.Equal(noRange, ty, unbox self, unbox other),
+                            i32 0,
+                            WType.I32
+                        ))
+                | _ when slot.Owner = "%A" -> Some(fun self _ -> printer.Pretty(noRange, ty, unbox self))
+                | _ -> None
+
+            let implement (slot: Slot) : Implementation option =
+                match declared with
+                | Some(tcref, args) -> this.MemberFor([ tcref, args ], slot)
+                | None -> None
+                |> Option.map (fun call -> fun self arguments -> call (unbox self) arguments)
+                |> Option.orElseWith (fun () -> universal slot)
+
+            let number = objects.Register(kinds, implement)
+            classNumbers[key] <- number
+            number, shape
+
+    /// `box`, and any conversion to `obj` or to an interface
+    member private this.Box(ty: TType, value: WExpr) : WExpr =
+        match layout.Shape ty with
+        | Shape.Object _
+        | Shape.Opaque -> value
+        | shape ->
+            let number, boxType = this.BoxType ty
+            let reference = WType.Ref(layout.ObjectType, true)
+            let boxed value = WExpr.StructNew(boxType, [ i32 number; value ], reference)
+
+            // what is null in .NET stays null
+            let isNull (value: WExpr) =
+                match shape with
+                | Shape.String
+                | Shape.Array _ -> Some(WExpr.RefIsNull value)
+                | Shape.Union(tcref, _) when tyconRefEq g tcref g.option_tcr_canon ->
+                    Some(equalsI32 (WExpr.StructGet(value, 0, WType.I32)) (i32 0))
+                | _ -> None
+
+            ir.Bind(
+                value,
+                fun value ->
+                    match isNull value with
+                    | Some test -> WExpr.If(test, defaultOf reference, boxed value, reference)
+                    | None -> boxed value
+            )
+
+    /// the value in an `obj`, if it is of the type
+    member private this.Unbox(ty: TType, value: WExpr) : WExpr =
+        let _, boxType = this.BoxType ty
+        let wanted = layout.WType ty
+        let message = ir.Literal "Specified cast is not valid."
+
+        ir.Bind(
+            value,
+            fun value ->
+                WExpr.If(
+                    objects.Is(layout.Key ty, value),
+                    WExpr.StructGet(WExpr.Cast(value, WType.Ref(boxType, true)), 1, wanted),
+                    ops.Raise(Kind.InvalidCast, message),
+                    wanted
+                )
+        )
+
+    member private _.IsOpaque(ty: TType) =
+        match layout.Shape ty with
+        | Shape.Opaque -> true
+        | _ -> false
+
+    /// the type number of `obj()`: nothing but its identity
+    member private this.BareObject() : int =
+        match classNumbers.TryGetValue "System.Object" with
+        | true, number -> number
+        | _ ->
+            let number =
+                objects.Register([], fun slot -> this.Default("System.Object", slot))
+
+            classNumbers["System.Object"] <- number
+            number
+
+    /// whether a value of this type is held as `obj` or as an object
+    member private this.IsReferenceToObject(value: WExpr) =
+        exprWType value = WType.AnyRef || exprWType value = WType.Ref(layout.ObjectType, true)
+
+    member private this.ToString(value: WExpr, tail: bool) : WExpr =
+        ir.Bind(
+            value,
+            fun value ->
+                WExpr.If(
+                    WExpr.RefIsNull value,
+                    ir.Literal "",
+                    objects.Dispatch(this.ToStringSlot, value, [ unitValue ], tail),
+                    stringType
+                )
+        )
+
+    member private this.PrettyObject(value: WExpr) : WExpr =
+        ir.Bind(
+            value,
+            fun value ->
+                WExpr.If(
+                    WExpr.RefIsNull value,
+                    ir.Literal "<null>",
+                    objects.Dispatch(this.PrettySlot, value, [], false),
+                    stringType
+                )
+        )
 
     /// A slot as an implementation names it; `inst` instantiates the implementing type
     member private _.SlotOf
@@ -761,12 +940,16 @@ type Compiler(g: TcGlobals) as this =
                 | _ -> None))
 
     /// what every object answers to unless it says otherwise
-    member private _.Default(name: string, slot: Slot) : Implementation option =
-        if slot.Name = "ToString" && slot.Owner = layout.Key g.obj_ty_ambivalent && slot.Parameters.Length = 1 then
+    member private this.Default(name: string, slot: Slot) : Implementation option =
+        match slot.Owner = this.ToStringSlot.Owner, slot.Name with
+        | true, "ToString" ->
             let text = ir.Literal name
             Some(fun _ _ -> text)
-        else
-            None
+        | true, "Equals" ->
+            let root = WType.Ref(layout.ObjectType, true)
+            Some(fun self arguments -> compare WCompareOp.RefEq self (WExpr.Cast(arguments.Head, root)))
+        | _ when slot.Owner = "%A" -> Some(fun self _ -> this.ToString(self, false))
+        | _ -> None
 
     member private this.ClassNumber(tcref: TyconRef, args: TType list) : int =
         let key = layout.Key(TType_app(tcref, args, g.knownWithoutNull))
@@ -1074,7 +1257,15 @@ type Compiler(g: TcGlobals) as this =
 
     /// F# passes a list, an array or a string where a sequence is expected, often without saying so in the tree
     member private this.Adapt(value: WExpr, actual: TType, formal: TType) : WExpr =
-        if not (this.IsSequence formal) || this.IsSequence actual then
+        let actual = if isByrefTy g actual then destByrefTy g actual else actual
+
+        if not (this.IsSequence formal) then
+            // a call through a constraint (`#IShow`) passes the value itself
+            if (layout.Shape formal).IsObject && not (layout.Shape actual).IsObject then
+                this.Box(actual, value)
+            else
+                value
+        elif this.IsSequence actual then
             value
         else
             let value, actual =
@@ -1248,7 +1439,7 @@ type Compiler(g: TcGlobals) as this =
             | source, target -> ops.Convert(m, target, source, a)
         | _, "string", [ a ] -> printer.Text(m, types[0], a)
         | "IntrinsicFunctions", ("TypeTestGeneric" | "TypeTestFast"), [ a ] -> this.TypeTest(a, typeArguments.Head, m)
-        | "IntrinsicFunctions", ("UnboxGeneric" | "UnboxFast"), [ a ] when (layout.Shape typeArguments.Head).IsObject ->
+        | _, ("UnboxGeneric" | "UnboxFast" | "unbox"), [ a ] when (layout.Shape typeArguments.Head).IsObject ->
             let target = typeArguments.Head
             let wanted = layout.WType target
 
@@ -1260,15 +1451,16 @@ type Compiler(g: TcGlobals) as this =
 
                     WExpr.If(this.TypeTest(a, target, m), cast, ops.Raise(Kind.InvalidCast, message), wanted)
             )
-        | "IntrinsicFunctions", ("UnboxGeneric" | "UnboxFast"), [ a ] when exprWType a = resultType () -> a
+        | _, ("UnboxGeneric" | "UnboxFast" | "unbox"), [ a ] when exprWType a = resultType () -> a
         | _, "ignore", [ a ] -> effect a
         | _, "id", [ a ] -> a
         | _, "fst", [ a ] -> WExpr.StructGet(a, 0, resultType ())
         | _, "snd", [ a ] -> WExpr.StructGet(a, 1, resultType ())
-        | _, "box", [ a ] ->
-            match exprWType a with
-            | WType.Ref _ -> a
-            | _ -> unsupported m "boxing a value type"
+        | _, "box", [ a ] -> this.Box(types[0], a)
+        | _, ("UnboxGeneric" | "UnboxFast" | "unbox"), [ a ] when
+            this.IsReferenceToObject a && not (layout.Shape typeArguments.Head).IsObject && not (this.IsOpaque typeArguments.Head)
+            ->
+            this.Unbox(typeArguments.Head, a)
         | _, "isNull", [ a ] -> WExpr.RefIsNull a
         | _, "op_Dereference", [ cell ] -> WExpr.StructGet(cell, 0, resultType ())
         | _, "op_ColonEquals", [ cell; value ] -> effect (WExpr.StructSet(cell, 0, value))
@@ -1317,6 +1509,10 @@ type Compiler(g: TcGlobals) as this =
     /// whether the value (an exception) is of the type
     member private this.TypeTest(value: WExpr, target: TType, m: range) : WExpr =
         match layout.Shape target, stripTyEqns g target with
+        // a value in an `obj` is known by the box it is in
+        | shape, _ when this.IsReferenceToObject value && not shape.IsObject && not (this.IsOpaque target) ->
+            this.BoxType target |> ignore
+            objects.Is(layout.Key target, value)
         | Shape.Exception, TType_app(tcref, _, _) when tcref.IsFSharpException ->
             equalsI32 (WExpr.StructGet(value, 0, WType.I32)) (i32 (layout.ExceptionKind tcref))
         | Shape.Exception, TType_app(tcref, _, _) ->
@@ -1476,6 +1672,11 @@ type Compiler(g: TcGlobals) as this =
             let value = ops.Convert(m, Shape.Float64, shape, value)
             let fixed' = this.Runtime("floatToFixed", [ value; i32 (defaultArg hole.Precision 6) ])
             this.Runtime("formatNumber", [ fixed'; flags; width ])
+        | 'g'
+        | 'G' when shape.IsFloat && hole.Precision.IsNone ->
+            let value = ops.Convert(m, Shape.Float64, shape, value)
+            let name = if hole.Kind = 'g' then "floatToGeneral" else "floatToString"
+            this.Runtime("formatNumber", [ this.Runtime(name, [ value ]); flags; width ])
         | 'O'
         | 'P' -> text (printer.Text(m, ty, value))
         | 'A' -> text (printer.Pretty(m, ty, value))
@@ -2113,16 +2314,13 @@ type Compiler(g: TcGlobals) as this =
             WExpr.TryCatch(body, None, Some(value final), resultType ())
         | TOp.Coerce, [ source ] ->
             let sourceType = this.TypeOf(env, source)
-            let compiled = this.Adapt(value source, sourceType, types[0])
-            let target = layout.WType types[0]
-            let actual = if layout.IsSeq types[0] then target else layout.WType sourceType
-
-            if target = actual then
-                compiled
-            else
-                match target, actual with
-                | WType.AnyRef, WType.Ref _ -> compiled
-                | _ -> unsupported m "this conversion between types (boxing and interfaces are not compiled yet)"
+            let target = types[0]
+            match layout.Shape target with
+            | _ when this.IsSequence target -> this.Adapt(value source, sourceType, target)
+            | Shape.Opaque
+            | Shape.Object _ -> this.Box(sourceType, value source)
+            | _ when layout.WType target = layout.WType sourceType -> value source
+            | _ -> unsupported m "this conversion between types"
         | TOp.Reraise, _ ->
             match env.Caught with
             | Some exn -> WExpr.Throw exn
@@ -2138,6 +2336,12 @@ type Compiler(g: TcGlobals) as this =
                 let name = this.ValueGlobal(vref.Deref, layout.WType vref.Deref.Type)
                 effect (WExpr.GlobalSet(name, assigned))
         | TOp.ILAsm(instructions, returns), _ -> this.Assembly(env, instructions, arguments, instTypes env.Types returns, m)
+        | TOp.ILCall(valUseFlag = NormalValUse; ilMethRef = method), [] when
+            method.Name = ".ctor" && method.DeclaringTypeRef.FullName = "System.Object"
+            ->
+            let number = this.BareObject()
+            let reference = WType.Ref(layout.ObjectType, true)
+            WExpr.StructNew(layout.ObjectType, [ i32 number ], reference)
         | TOp.ILCall(ilMethRef = method), _ -> this.Method(env, method, arguments, this.TypeOf(env, whole), m)
         | TOp.TraitCall info, _ ->
             // after instantiation the types are known: what the primitives do, FSharp.Core's operators do
@@ -2214,7 +2418,15 @@ type Compiler(g: TcGlobals) as this =
                         value,
                         fun value ->
                             let wanted = layout.WType target
-                            let cast = if exprWType value = wanted then value else WExpr.Cast(value, wanted)
+
+                            let cast =
+                                if this.IsReferenceToObject value && not (layout.Shape target).IsObject then
+                                    this.Unbox(target, value)
+                                elif exprWType value = wanted then
+                                    value
+                                else
+                                    WExpr.Cast(value, wanted)
+
                             WExpr.If(this.TypeTest(value, target, m), cast, defaultOf wanted, wanted)
                     )
 
@@ -2230,7 +2442,14 @@ type Compiler(g: TcGlobals) as this =
     /// The .NET methods that F# code reaches directly
     member private this.Method(env: Env, method: ILMethodRef, arguments: Expr list, result: TType, m: range) : WExpr =
         let inner = notTail env
-        let types = [ for e in arguments -> this.TypeOf(env, e) ]
+        // the receiver of a method of a struct, or of a type parameter, is passed by address: the value is meant
+        let types =
+            [
+                for e in arguments ->
+                    let ty = this.TypeOf(env, e)
+                    if isByrefTy g ty then destByrefTy g ty else ty
+            ]
+
         let values = [ for e in arguments -> this.Expr(inner, e) ]
         let owner = method.DeclaringTypeRef.FullName
 
@@ -2241,19 +2460,25 @@ type Compiler(g: TcGlobals) as this =
         match owner, method.Name, values with
         | "System.Object", ".ctor", [] -> unitValue
         | "System.Object", "ToString", [ value ] -> printer.Text(m, types.Head, value)
-        | "System.IDisposable", "Dispose", [ value ] ->
-            let slot =
-                {
-                    Owner = "System.IDisposable"
-                    Name = "Dispose"
-                    MethodArgs = []
-                    Parameters = [ WType.I32 ]
-                    Result = WType.I32
-                }
+        | "System.Object", "Equals", [ a; b ] -> ops.Equal(m, types.Head, a, b)
+        | _, _, instance :: arguments when
+            method.CallingConv.IsInstance
+            && (isInterfaceTy g types.Head || owner = "System.IDisposable")
+            && not (this.IsSequence types.Head)
+            ->
+            // a value of a type parameter constrained to the interface is not one yet
+            let declaring = if isInterfaceTy g types.Head then layout.Key types.Head else owner
+            let instance = this.Box(types.Head, instance)
+            let slot = this.ObjectSlot(declaring, method.Name, List.map exprWType arguments, layout.WType result)
 
-            let self = WType.Ref(layout.ObjectType, true)
-            let value = if exprWType value = self then value else WExpr.Cast(value, self)
-            objects.Dispatch(slot, value, [ unitValue ], false)
+            // a method that takes unit has no argument in .NET, and one here
+            let slot, arguments =
+                if arguments.IsEmpty then
+                    { slot with Parameters = [ WType.I32 ] }, [ unitValue ]
+                else
+                    slot, arguments
+
+            objects.Dispatch(slot, instance, arguments, false)
         | "System.String", "get_Length", [ text ] -> WExpr.ArrayLen text
         | "System.Collections.Generic.KeyValuePair`2", ("get_Key" | "get_Value"), [ pair ] ->
             WExpr.StructGet(pair, (if method.Name = "get_Key" then 0 else 1), layout.WType result)

@@ -10,6 +10,8 @@ module Operators =
     let fst (first: 'a, _: 'b) = first
     let snd (_: 'a, second: 'b) = second
     let ignore (_: 'a) = ()
+    // one thread: there is nothing to lock out
+    let lock (_: 'l) (f: unit -> 'a) = f ()
     let id (value: 'a) = value
     let (|KeyValue|) (pair: KeyValue<'k, 'v>) = pair.Key, pair.Value
 

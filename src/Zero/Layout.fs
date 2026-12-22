@@ -45,9 +45,6 @@ type Shape =
         | Float32 -> WType.F32
         | _ -> WType.F64
 
-/// .NET interfaces that F# code implements
-let private interfaces = HashSet [ "System.IDisposable" ]
-
 let private primitives =
     dict [
         "System.Boolean", Shape.Int32(1, false)
@@ -145,7 +142,6 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | TType_tuple(_, elements) -> Shape.Tuple elements
         | TType_fun(domain, codomain, _) -> Shape.Function(domain, codomain)
         | ty when isArray1DTy g ty -> Shape.Array(destArrayTy g ty)
-        | TType_app(tcref, args, _) when (interfaces.Contains(fullName tcref)) -> Shape.Object(tcref, args)
         | TType_app(tcref, args, _) ->
             let tcref =
                 match redirect tcref with
@@ -157,7 +153,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | _ when tcref.IsUnionTycon -> Shape.Union(tcref, args)
             | _ when tcref.IsRecordTycon -> Shape.Record(tcref, args)
             | _ when tcref.IsFSharpException -> Shape.Exception
-            | _ when tcref.Deref.IsFSharpClassTycon || tcref.IsFSharpInterfaceTycon -> Shape.Object(tcref, args)
+            // interfaces of .NET too: the program may implement them
+            | _ when tcref.Deref.IsFSharpClassTycon || isInterfaceTy g ty -> Shape.Object(tcref, args)
             | _ -> unsupported tcref.Range "the type %s" (fullName tcref)
         | TType_ucase(ucref, args) -> Shape.Union(ucref.TyconRef, args)
         | TType_forall(_, body) -> this.Shape body

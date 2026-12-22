@@ -258,6 +258,19 @@ let private shortestText (x: float) (single: bool) : string =
 let floatToString (x: float) : string = shortestText x false
 let singleToString (x: float) : string = shortestText x true
 
+/// `%g`: the shortest text, with .NET's lower case exponent
+let floatToGeneral (x: float) : string =
+    let text = floatToString x
+    let mutable at = text.Length - 1
+
+    while at >= 0 && text.[at] <> 'E' do
+        at <- at - 1
+
+    if at < 0 then
+        text
+    else
+        Runtime.concatAll [| Runtime.substring text 0 at; "e"; Runtime.substring text (at + 1) (text.Length - at - 1) |]
+
 /// `%.Nf`: exactly `precision` digits after the point, the exact expansion rounded half to even
 let floatToFixed (x: float) (precision: int) : string =
     let bits = Wasm.float64Bits x

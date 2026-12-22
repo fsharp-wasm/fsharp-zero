@@ -40,8 +40,8 @@ type private Dispatcher =
     {
         Name: string
         Slot: Slot
-        /// by type number; None for a type that does not implement the slot
-        Targets: Dictionary<int, Implementation option>
+        /// the call per type number; None for a type that does not implement the slot
+        Targets: Dictionary<int, WExpr option>
     }
 
 /// a balanced tree of comparisons over entries sorted by type number
@@ -86,6 +86,10 @@ type Objects(layout: Layout, ir: ModuleBuilder) =
                 dispatchers[key] <- dispatcher
                 dispatcher
 
+        // an `obj` is any reference to the types of WebAssembly
+        let root = WType.Ref(layout.ObjectType, true)
+        let self = if exprWType self = root then self else WExpr.Cast(self, root)
+
         if tail then
             WExpr.TailCall(dispatcher.Name, self :: arguments, slot.Result)
         else
@@ -106,13 +110,22 @@ type Objects(layout: Layout, ir: ModuleBuilder) =
     /// Once nothing else is left to compile: finds the implementations, which may compile more, then writes the
     /// dispatchers and the type tests
     member _.Complete(drain: unit -> unit) =
+        let parameters (slot: Slot) =
+            [ for i, ty in List.indexed slot.Parameters -> $"a{i}", ty ]
+
+        // the call is written as soon as its target is known: writing it may ask for more to be compiled
         let resolve () =
             let mutable found = false
 
             for dispatcher in Seq.toArray dispatchers.Values do
                 for number in 0 .. types.Count - 1 do
                     if not (dispatcher.Targets.ContainsKey number) then
-                        let target = types[number].Implement dispatcher.Slot
+                        let arguments = [ for name, ty in parameters dispatcher.Slot -> WExpr.LocalGet(name, ty) ]
+
+                        let target =
+                            types[number].Implement dispatcher.Slot
+                            |> Option.map (fun call -> call (WExpr.LocalGet("self", self)) arguments)
+
                         dispatcher.Targets[number] <- target
                         found <- found || target.IsSome
 
@@ -125,15 +138,13 @@ type Objects(layout: Layout, ir: ModuleBuilder) =
 
         for dispatcher in dispatchers.Values do
             let slot = dispatcher.Slot
-            let parameters = [ for i, ty in List.indexed slot.Parameters -> $"a{i}", ty ]
             let this' = WExpr.LocalGet("self", self)
-            let arguments = [ for name, ty in parameters -> WExpr.LocalGet(name, ty) ]
 
             let entries =
                 [|
                     for KeyValue(number, target) in dispatcher.Targets do
                         match target with
-                        | Some call -> number, call this' arguments
+                        | Some call -> number, call
                         | None -> ()
                 |]
                 |> Array.sortBy fst
@@ -145,7 +156,7 @@ type Objects(layout: Layout, ir: ModuleBuilder) =
                 else
                     branch (typeNumber this') entries slot.Result
 
-            ir.AddFunction(dispatcher.Name, ("self", self) :: parameters, slot.Result, body)
+            ir.AddFunction(dispatcher.Name, ("self", self) :: parameters slot, slot.Result, body)
 
         for KeyValue(kind, name) in tests do
             let value = WExpr.LocalGet("value", WType.AnyRef)

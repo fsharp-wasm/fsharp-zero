@@ -20,6 +20,8 @@ type Host =
         ToString: WExpr -> WExpr
         /// the `ToString` a record or union declares itself
         Override: TType -> WExpr -> WExpr option
+        /// `%A` of an `obj`
+        Pretty: WExpr -> WExpr
     }
 
 type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, host: Host) =
@@ -80,7 +82,8 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
                     )
             )
         | Shape.Exception -> WExpr.StructGet(value, 1, text)
-        | Shape.Object _ -> host.ToString value
+        | Shape.Object _
+        | Shape.Opaque -> host.ToString value
         | Shape.Tuple _
         | Shape.Record _
         | Shape.Union _ -> this.Pretty(m, ty, value)
@@ -132,8 +135,8 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
             call "number" [ this.Float(shape, value); ir.Literal(if shape.WFloat = WType.F32 then "f" else "") ]
         | Shape.Exception -> WExpr.StructGet(value, 1, text)
         | Shape.Object _ -> host.ToString value
-        | Shape.Function _
-        | Shape.Opaque -> unsupported m "%%A of a function or of a value whose type is not known"
+        | Shape.Opaque -> host.Pretty value
+        | Shape.Function _ -> unsupported m "%%A of a function"
         | shape ->
             let w = layout.WType ty
 

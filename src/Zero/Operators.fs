@@ -52,9 +52,16 @@ let normalize (bits: int) (signed: bool) (e: WExpr) =
     | 16 -> binary WBinaryOp.And WType.I32 e (i32 ((1 <<< bits) - 1))
     | _ -> e
 
-/// `view`: a type that is compared through another, and the way there (a map through its entries)
+/// `view`: a type that is compared through another, and the way there (a map through its entries);
+/// `custom`: `Equals` or `CompareTo` where the type, or the value, decides
 type Operators
-    (layout: Layout, ir: ModuleBuilder, runtime: string -> WExpr list -> WExpr, view: TType -> (TType * (WExpr -> WExpr)) option) =
+    (
+        layout: Layout,
+        ir: ModuleBuilder,
+        runtime: string -> WExpr list -> WExpr,
+        view: TType -> (TType * (WExpr -> WExpr)) option,
+        custom: TType -> string -> (WExpr -> WExpr -> WExpr) option
+    ) =
 
     let text = WType.Ref(StringTypeIdx, true)
 
@@ -187,9 +194,10 @@ type Operators
         | _ -> unsupported m "this conversion"
 
     member this.Equal(m: range, ty: TType, a: WExpr, b: WExpr) : WExpr =
-        match view ty with
-        | Some(seen, convert) -> this.Equal(m, seen, convert a, convert b)
-        | None -> this.EqualShape(m, ty, a, b)
+        match view ty, custom ty "Equals" with
+        | Some(seen, convert), _ -> this.Equal(m, seen, convert a, convert b)
+        | None, Some equals -> equals a b
+        | None, None -> this.EqualShape(m, ty, a, b)
 
     member private this.EqualShape(m: range, ty: TType, a: WExpr, b: WExpr) : WExpr =
         match layout.Shape ty with
@@ -343,9 +351,10 @@ type Operators
 
     /// negative, zero or positive, as `compare` returns it
     member this.Order(m: range, ty: TType, a: WExpr, b: WExpr) : WExpr =
-        match view ty with
-        | Some(seen, convert) -> this.Order(m, seen, convert a, convert b)
-        | None -> this.OrderShape(m, ty, a, b)
+        match view ty, custom ty "CompareTo" with
+        | Some(seen, convert), _ -> this.Order(m, seen, convert a, convert b)
+        | None, Some compare -> compare a b
+        | None, None -> this.OrderShape(m, ty, a, b)
 
     member private this.OrderShape(m: range, ty: TType, a: WExpr, b: WExpr) : WExpr =
         match layout.Shape ty with
