@@ -26,8 +26,8 @@ When stage 2 builds a byte-identical stage 3, .NET is no longer needed. What sta
    (parsing, checking, optimising) uses 228 .NET types with 738 members; the whole compiler uses 390 and 1 554.
 3. **Primitive types from source.** The checker reads `System.Int32`, `String`, exceptions and the rest from .NET reference assemblies. They have to come from our own core.
 4. **IL in the middle.** `TypedTree` and `Checking` refer to IL types (the `AbstractIL` model) in about 280 lines; reading and writing assemblies, `Reflection.Emit`, FSI and editor services are not needed.
-5. **A WasmGC backend from the typed tree.** `fsharp-wasm` consumes the Fable AST; to compile itself with Fable in the path, Fable's transforms would have to compile too. `Bcl`, `Builder`, `Emit`, `Ir`, `Patterns`
-   (9 416 lines, 3 references to Fable) are reused; `Transforms` (11 181 lines) is what a lowering from the typed tree replaces.
+5. **A WasmGC backend from the typed tree.** Started: `fsz` (below). `fsharp-wasm` consumes the Fable AST; to compile itself with Fable in the path, Fable's transforms would have to compile too. `fsz` reuses its
+   `Core/AST`, `Pipeline`, `Emit` and encoder and lowers the typed tree of our compiler to them.
 
 ## Plan
 
@@ -40,9 +40,38 @@ Each step keeps what works working.
 | 3 | Take in F# 11 of `dotnet/fsharp` (32 content conflicts, 209 modify/delete) | the compiler's tests | open |
 | 4 | Cut the front end: parse, check, optimise, without IL reading and writing | it checks its own sources | open |
 | 5 | Primitive types from our core instead of .NET reference assemblies | the core checks without .NET references | open |
-| 6 | WasmGC from the typed tree | differential against the Fable path on the 20 suites | open |
+| 6 | WasmGC from the typed tree | differential against the Fable path on the 20 suites | started: `fsz`, gated against .NET |
 | 7 | Stages 1 and 2 | byte-identical stage 3 | open |
 | 8 | Native: Wasmtime precompile; then our own collector and LLVM bitcode | measured on real programs | open |
+
+## fsz: WasmGC from the typed tree
+
+`src/Zero`. The compiler of this tree checks the program; the typed tree is lowered to the WasmIR of `fsharp-wasm` (submodule `vendor/fsharp-wasm`). No Fable, no IL. The base library is F# source in `src/Zero/prelude`,
+compiled together with every program; what `FSharp.Core` and .NET types a program uses are implemented there. fsz itself still runs on .NET (stage 0).
+
+```bash
+./build/build.sh -c Release
+dotnet build src/Zero/fsz.fsproj -c Release
+dotnet src/Zero/bin/Release/net10.0/fsz.dll build App.fs -o app.wasm   # also: check <files>, run <app.wasm>, dump <files>
+```
+
+`fsz build` takes source files in compilation order, not project files. `fsz check` lists everything in them that fsz cannot compile yet, most frequent first. The module is a WASI preview 1 program.
+
+**Compiles:** functions, closures, recursion and tail calls; generics by monomorphisation; records, unions, tuples, anonymous records, enums; classes, inheritance, interfaces, object expressions, `obj` and type tests;
+exceptions, `use`; `List`, `Array`, `Seq`, `Map`, `Set`, `Option`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings; number
+parsing and `System.Math`; `async`; several files.
+
+**Does not yet:** project files and referenced assemblies; `task`, threads and cancellation; events; `byref` parameters (out parameters work); two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
+a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; .NET types beyond those in the base library.
+
+**Differences from .NET:** one thread; `Map`, `Set` and hash codes are our own (order of `Dictionary` enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic.
+
+Gates (2026-12-22, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
+
+| gate | what it shows | result |
+| --- | --- | --- |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 24 of 24 |
+| `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 57 files with their test suites and their own test framework | 290 of 290 tests |
 
 ## Measured
 
