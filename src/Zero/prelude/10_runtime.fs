@@ -1,0 +1,200 @@
+/// What compiled programs call without naming it: strings, numbers, output, formats, exceptions.
+module FSharp.Zero.Prelude.Runtime
+
+let private orEmpty (text: string) = if isNull text then "" else text
+
+let ofChars (chars: char[]) (start: int) (count: int) : string =
+    let copy = Array.zeroCreate<char> count
+    Wasm.copyChars chars start copy 0 count
+    Wasm.asString copy
+
+let substring (text: string) (start: int) (count: int) : string = ofChars (Wasm.asChars text) start count
+
+let concatAll (parts: string[]) : string =
+    let mutable total = 0
+
+    for i in 0 .. parts.Length - 1 do
+        total <- total + (orEmpty parts.[i]).Length
+
+    let result = Array.zeroCreate<char> total
+    let mutable at = 0
+
+    for i in 0 .. parts.Length - 1 do
+        let part = Wasm.asChars (orEmpty parts.[i])
+        Wasm.copyChars part 0 result at part.Length
+        at <- at + part.Length
+
+    Wasm.asString result
+
+let concat (first: string) (second: string) : string = concatAll [| first; second |]
+
+let repeat (c: char) (count: int) : string =
+    let chars = Array.zeroCreate<char> count
+
+    for i in 0 .. count - 1 do
+        chars.[i] <- c
+
+    Wasm.asString chars
+
+let charToString (c: char) : string =
+    let chars = Array.zeroCreate<char> 1
+    chars.[0] <- c
+    Wasm.asString chars
+
+let boolToString (value: bool) : string = if value then "True" else "False"
+
+let equalStrings (first: string) (second: string) : bool =
+    if isNull first || isNull second then
+        isNull first && isNull second
+    elif first.Length <> second.Length then
+        false
+    else
+        let mutable i = 0
+
+        while i < first.Length && first.[i] = second.[i] do
+            i <- i + 1
+
+        i = first.Length
+
+/// ordinal, like `String.CompareOrdinal`: null before everything
+let compareStrings (first: string) (second: string) : int =
+    if isNull first then
+        (if isNull second then 0 else -1)
+    elif isNull second then
+        1
+    else
+        let shorter = if first.Length < second.Length then first.Length else second.Length
+        let mutable i = 0
+
+        while i < shorter && first.[i] = second.[i] do
+            i <- i + 1
+
+        if i < shorter then int first.[i] - int second.[i] else first.Length - second.Length
+
+// ── integers ─────────────────────────────────────────────────────────────────
+
+let digits (value: uint64) (radix: uint64) (upper: bool) : string =
+    let chars = Array.zeroCreate<char> 64
+    let letters = if upper then int 'A' else int 'a'
+    let mutable n = value
+    let mutable at = 64
+
+    while at = 64 || n <> 0UL do
+        let digit = int (n % radix)
+        at <- at - 1
+        chars.[at] <- char (if digit < 10 then int '0' + digit else letters + digit - 10)
+        n <- n / radix
+
+    ofChars chars at (64 - at)
+
+let uint64ToString (value: uint64) : string = digits value 10UL false
+
+/// `0L - MinValue` is MinValue again, and as an unsigned number that is exactly its magnitude
+let private magnitude (value: int64) : uint64 = uint64 (if value < 0L then 0L - value else value)
+
+let int64ToString (value: int64) : string =
+    if value < 0L then concat "-" (uint64ToString (magnitude value)) else uint64ToString (magnitude value)
+
+// ── output ───────────────────────────────────────────────────────────────────
+
+/// Memory: [0] the iovec {pointer, length}, [8] the bytes written, [16..] the text as UTF-8
+let write (fd: int) (text: string) : unit =
+    let missing = 16 + 3 * text.Length - Wasm.memorySize () * 65536
+
+    if missing > 0 then
+        Wasm.memoryGrow ((missing + 65535) / 65536) |> ignore
+
+    let mutable at = 16
+    let mutable i = 0
+
+    let put (b: int) =
+        Wasm.store8 at b
+        at <- at + 1
+
+    while i < text.Length do
+        let mutable c = int text.[i]
+        i <- i + 1
+
+        if c >= 0xD800 && c <= 0xDBFF && i < text.Length && int text.[i] >= 0xDC00 && int text.[i] <= 0xDFFF then
+            c <- 0x10000 + ((c - 0xD800) <<< 10) + (int text.[i] - 0xDC00)
+            i <- i + 1
+        elif c >= 0xD800 && c <= 0xDFFF then
+            c <- 0xFFFD
+
+        if c < 0x80 then
+            put c
+        elif c < 0x800 then
+            put (0xC0 ||| (c >>> 6))
+            put (0x80 ||| (c &&& 0x3F))
+        elif c < 0x10000 then
+            put (0xE0 ||| (c >>> 12))
+            put (0x80 ||| ((c >>> 6) &&& 0x3F))
+            put (0x80 ||| (c &&& 0x3F))
+        else
+            put (0xF0 ||| (c >>> 18))
+            put (0x80 ||| ((c >>> 12) &&& 0x3F))
+            put (0x80 ||| ((c >>> 6) &&& 0x3F))
+            put (0x80 ||| (c &&& 0x3F))
+
+    let mutable sent = 16
+
+    while sent < at do
+        Wasm.store32 0 sent
+        Wasm.store32 4 (at - sent)
+
+        if Wasm.fdWrite fd 0 1 8 <> 0 then sent <- at
+        else sent <- sent + Wasm.load32 8
+
+let writeLine (fd: int) (text: string) : unit = write fd (concat text "\n")
+
+// ── printf ───────────────────────────────────────────────────────────────────
+// flags: 1 '-', 2 '0', 4 '+', 8 ' '
+
+let pad (sign: string) (body: string) (flags: int) (width: int) : string =
+    let fill = width - sign.Length - body.Length
+
+    if fill <= 0 then concat sign body
+    elif flags &&& 1 <> 0 then concatAll [| sign; body; repeat ' ' fill |]
+    elif flags &&& 2 <> 0 then concatAll [| sign; repeat '0' fill; body |]
+    else concatAll [| repeat ' ' fill; sign; body |]
+
+let private signOf (negative: bool) (flags: int) =
+    if negative then "-"
+    elif flags &&& 4 <> 0 then "+"
+    elif flags &&& 8 <> 0 then " "
+    else ""
+
+let formatSigned (value: int64) (flags: int) (width: int) : string =
+    pad (signOf (value < 0L) flags) (uint64ToString (magnitude value)) flags width
+
+let formatUnsigned (value: uint64) (flags: int) (width: int) : string =
+    pad (signOf false flags) (uint64ToString value) flags width
+
+let formatRadix (value: uint64) (radix: int) (upper: bool) (flags: int) (width: int) : string =
+    pad "" (digits value (uint64 radix) upper) flags width
+
+/// text is never padded with zeros
+let formatText (text: string) (flags: int) (width: int) : string = pad "" (orEmpty text) (flags &&& 1) width
+
+/// a number that is already text, with its sign split off so that zeros go between the two
+let formatNumber (text: string) (flags: int) (width: int) : string =
+    let negative = text.Length > 0 && text.[0] = '-'
+    let body = if negative then substring text 1 (text.Length - 1) else text
+    let finite = body.Length > 0 && body.[0] >= '0' && body.[0] <= '9'
+    pad (signOf negative flags) body (if finite then flags else flags &&& 1) width
+
+// ── exceptions ───────────────────────────────────────────────────────────────
+
+let private exceptionName (kind: int) =
+    match kind with
+    | 1 -> "System.ArgumentException"
+    | 2 -> "System.InvalidOperationException"
+    | 3 -> "System.Collections.Generic.KeyNotFoundException"
+    | 4 -> "System.ArgumentNullException"
+    | 5 -> "System.DivideByZeroException"
+    | _ -> "System.Exception"
+
+/// what .NET prints for an exception nobody caught, and its exit code on Unix
+let unhandled (kind: int) (message: string) : unit =
+    writeLine 2 (concatAll [| "Unhandled exception. "; exceptionName kind; ": "; message |])
+    Wasm.procExit 134

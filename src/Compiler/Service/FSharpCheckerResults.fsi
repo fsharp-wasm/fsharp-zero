@@ -537,6 +537,13 @@ type public FSharpCheckProjectResults =
     /// Get a view of the overall contents of the assembly. Only valid to use if HasCriticalErrors is false.
     member AssemblyContents: FSharpAssemblyContents
 
+    /// The checked implementation files themselves, for a back end that lives beside the compiler
+    member internal TypedImplementationFiles:
+        FSharp.Compiler.TcGlobals.TcGlobals *
+        FSharp.Compiler.TypedTree.CcuThunk *
+        FSharp.Compiler.CompilerImports.TcImports *
+        FSharp.Compiler.TypedTree.CheckedImplFile list
+
     /// Get an optimized view of the overall contents of the assembly. Only valid to use if HasCriticalErrors is false.
     member GetOptimizedAssemblyContents: unit -> FSharpAssemblyContents
 

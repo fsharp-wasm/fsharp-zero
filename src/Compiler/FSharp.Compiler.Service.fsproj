@@ -81,6 +81,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="fsc" />
+    <InternalsVisibleTo Include="fsz" />
     <InternalsVisibleTo Include="fscAnyCpu" />
     <InternalsVisibleTo Include="fscArm64" />
     <InternalsVisibleTo Include="fsi" />

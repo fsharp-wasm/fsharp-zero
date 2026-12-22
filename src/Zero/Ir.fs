@@ -1,0 +1,119 @@
+/// Small builders over the WasmIR, and the module being put together
+module internal FSharp.Zero.Wasm.Ir
+
+open System.Collections.Generic
+open WasmGc.Core.AST
+
+let i32 (n: int) = WExpr.Const(WConst.I32 n)
+let i64 (n: int64) = WExpr.Const(WConst.I64 n)
+/// unit is a value like any other: an i32 that nobody reads
+let unitValue = i32 0
+let isZero e = WExpr.Unary(WUnaryOp.Eqz, e, WType.I32)
+let compare op a b = WExpr.Compare(op, a, b)
+let equalsI32 a b = compare WCompareOp.Eq a b
+let binary op ty a b = WExpr.Binary(op, a, b, ty)
+let add a b = binary WBinaryOp.Add WType.I32 a b
+let andAlso a b = WExpr.If(a, b, i32 0, WType.I32)
+let orElse a b = WExpr.If(a, i32 1, b, WType.I32)
+
+/// runs `statements` for their effects, then yields `value`
+let andThen (statements: WExpr list) (value: WExpr) =
+    match statements with
+    | [] -> value
+    | _ -> WExpr.Sequence(statements @ [ value ])
+
+let effect e = andThen [ e ] unitValue
+
+/// The value every mutable slot has before it is assigned
+let defaultOf (ty: WType) =
+    match ty with
+    | WType.I32 -> i32 0
+    | WType.I64 -> i64 0L
+    | WType.F32 -> WExpr.Const(WConst.F32 0.0f)
+    | WType.F64 -> WExpr.Const(WConst.F64 0.0)
+    | WType.Ref(index, _) -> WExpr.Const(WConst.Null(WType.Ref(index, true)))
+    | other -> WExpr.Const(WConst.Null other)
+
+type ModuleBuilder() =
+    let functions = ResizeArray<WFuncDecl>()
+    let globals = ResizeArray<WGlobalDecl>()
+    let literals = Dictionary<string, string>()
+    let generated = Dictionary<string, string>()
+    let mutable counter = 0
+
+    member _.Fresh(prefix: string) =
+        counter <- counter + 1
+        $"{prefix}${counter}"
+
+    member _.AddFunction(name: string, parameters: (string * WType) list, result: WType, body: WExpr) =
+        functions.Add
+            {
+                Name = name
+                Params = parameters
+                Result = result
+                Locals = []
+                Body = body
+                Exported = false
+            }
+
+    /// A helper function generated once per `key`; its body may refer to itself by name
+    member this.Generated(key: string, parameters: (string * WType) list, result: WType, body: string -> WExpr) =
+        match generated.TryGetValue key with
+        | true, name -> name
+        | _ ->
+            let name = this.Fresh key
+            generated[key] <- name
+            this.AddFunction(name, parameters, result, body name)
+            name
+
+    member this.AddGlobal(name: string, ty: WType) =
+        globals.Add
+            {
+                Name = name
+                Type = ty
+                Init = defaultOf ty
+                Mutable = true
+                Exported = false
+            }
+
+    /// Reads `value` through a local, so that it is evaluated once however often `use'` reads it
+    member this.Bind(value: WExpr, use': WExpr -> WExpr) =
+        match value with
+        | WExpr.LocalGet _
+        | WExpr.Const _ -> use' value
+        | _ ->
+            let name = this.Fresh "v"
+            WExpr.Let(name, value, use' (WExpr.LocalGet(name, exprWType value)))
+
+    member this.BindAll(values: WExpr list, use': WExpr list -> WExpr) =
+        match values with
+        | [] -> use' []
+        | value :: rest -> this.Bind(value, fun v -> this.BindAll(rest, fun vs -> use' (v :: vs)))
+
+    /// A string literal: one array per distinct text, made before anything runs
+    member this.Literal(text: string) =
+        let name =
+            match literals.TryGetValue text with
+            | true, name -> name
+            | _ ->
+                let name = this.Fresh "str"
+                literals[text] <- name
+                this.AddGlobal(name, WType.Ref(StringTypeIdx, true))
+                name
+
+        WExpr.GlobalGet(name, WType.Ref(StringTypeIdx, true))
+
+    /// The statements that make the literals
+    member _.LiteralInits =
+        // engines limit `array.new_fixed` to 10000 elements
+        [
+            for KeyValue(text, name) in literals do
+                if text.Length > 10000 then
+                    failwith "a string literal longer than 10000 characters"
+
+                let chars = [ for c in text -> i32 (int c) ]
+                WExpr.GlobalSet(name, WExpr.ArrayNewFixed(StringTypeIdx, chars, WType.Ref(StringTypeIdx, true)))
+        ]
+
+    member _.Functions = List.ofSeq functions
+    member _.Globals = List.ofSeq globals

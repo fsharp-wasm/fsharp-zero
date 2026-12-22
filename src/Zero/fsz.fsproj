@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    fsz: fsharp-zero's own way from F# to WebAssembly GC, without Fable and without IL: the compiler checks the program,
+    and the typed tree is lowered to the WasmIR of fsharp-wasm, whose lowering and encoder are compiled in as they are.
+    The compiler is built first (build/build.sh -c Release); it is referenced as built, not rebuilt from here.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>fsz</AssemblyName>
+    <LangVersion>preview</LangVersion>
+    <DisableImplicitFSharpCoreReference>true</DisableImplicitFSharpCoreReference>
+    <SatelliteResourceLanguages>en</SatelliteResourceLanguages>
+    <CompilerDir Condition="'$(CompilerDir)' == ''">$(MSBuildThisFileDirectory)../../artifacts/bin/FSharp.Compiler.Service/Release/net10.0</CompilerDir>
+    <FSharpWasmDir Condition="'$(FSharpWasmDir)' == ''">$(MSBuildThisFileDirectory)../../vendor/fsharp-wasm</FSharpWasmDir>
+    <Ir>$(FSharpWasmDir)/src</Ir>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="$(Ir)/Core/AST.fs" Link="ir/AST.fs" />
+    <Compile Include="$(Ir)/Core/Traverse.fs" Link="ir/Traverse.fs" />
+    <Compile Include="$(Ir)/Core/UniqueNames.fs" Link="ir/UniqueNames.fs" />
+    <Compile Include="$(Ir)/Pipeline/Lower.fs" Link="ir/Lower.fs" />
+    <Compile Include="$(Ir)/Pipeline/UniqueLocals.fs" Link="ir/UniqueLocals.fs" />
+    <Compile Include="$(Ir)/Ir/WExprQuery.fs" Link="ir/WExprQuery.fs" />
+    <Compile Include="$(Ir)/Builder/Locals.fs" Link="ir/Locals.fs" />
+    <Compile Include="$(Ir)/Emit/Emit.fs" Link="ir/Emit.fs" />
+    <Compile Include="$(Ir)/Emit/Encoder.fs" Link="ir/Encoder.fs" />
+    <Compile Include="$(Ir)/Emit/Wat.fs" Link="ir/Wat.fs" />
+
+    <Compile Include="Layout.fs" />
+    <Compile Include="Format.fs" />
+    <Compile Include="Ir.fs" />
+    <Compile Include="Operators.fs" />
+    <Compile Include="Compile.fs" />
+    <Compile Include="Frontend.fs" />
+    <Compile Include="Program.fs" />
+
+    <!-- the base library of compiled programs: F# source, compiled together with every program -->
+    <None Include="prelude/*.fs" CopyToOutputDirectory="PreserveNewest" LinkBase="prelude" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="FSharp.Core" HintPath="$(CompilerDir)/FSharp.Core.dll" />
+    <Reference Include="FSharp.Compiler.Service" HintPath="$(CompilerDir)/FSharp.Compiler.Service.dll" />
+  </ItemGroup>
+
+</Project>

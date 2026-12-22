@@ -1,0 +1,280 @@
+/// How F# types lie in WebAssembly GC.  Every type here is monomorphic: the lowering instantiates generic code per type.
+module internal FSharp.Zero.Wasm.Layout
+
+open System.Collections.Generic
+open FSharp.Compiler.TcGlobals
+open FSharp.Compiler.Text
+open FSharp.Compiler.TypedTree
+open FSharp.Compiler.TypedTreeOps
+open WasmGc.Core.AST
+
+/// Something the back end does not compile yet.  Reported with its place; never compiled to something that traps or lies.
+exception Unsupported of what: string * range: range
+
+let unsupported (m: range) fmt =
+    Printf.ksprintf (fun what -> raise (Unsupported(what, m))) fmt
+
+/// What the values of an F# type are at run time
+[<RequireQualifiedAccess; NoEquality; NoComparison>]
+type Shape =
+    /// bool, char and the integers up to 32 bits (`bits`, `signed`), unit among them (bits = 0)
+    | Int32 of bits: int * signed: bool
+    | Int64 of signed: bool
+    | Float32
+    | Float64
+    | String
+    | Array of element: TType
+    | Tuple of elements: TType list
+    | Function of domain: TType * range: TType
+    | Record of tcref: TyconRef * args: TType list
+    | Union of tcref: TyconRef * args: TType list
+    | Exception
+    /// `obj` and type variables nothing ever fixed
+    | Opaque
+
+    member this.IsFloat =
+        match this with
+        | Float32
+        | Float64 -> true
+        | _ -> false
+
+    member this.WFloat =
+        match this with
+        | Float32 -> WType.F32
+        | _ -> WType.F64
+
+let private primitives =
+    dict [
+        "System.Boolean", Shape.Int32(1, false)
+        "System.Char", Shape.Int32(16, false)
+        "System.SByte", Shape.Int32(8, true)
+        "System.Byte", Shape.Int32(8, false)
+        "System.Int16", Shape.Int32(16, true)
+        "System.UInt16", Shape.Int32(16, false)
+        "System.Int32", Shape.Int32(32, true)
+        "System.UInt32", Shape.Int32(32, false)
+        "System.Int64", Shape.Int64 true
+        "System.UInt64", Shape.Int64 false
+        "System.IntPtr", Shape.Int64 true
+        "System.UIntPtr", Shape.Int64 false
+        "System.Single", Shape.Float32
+        "System.Double", Shape.Float64
+        "System.String", Shape.String
+        "System.Exception", Shape.Exception
+        "System.Object", Shape.Opaque
+        "Microsoft.FSharp.Core.Unit", Shape.Int32(0, false)
+    ]
+
+/// The .NET full name a type constructor is compiled to (`Microsoft.FSharp.Collections.FSharpList`1`)
+let fullName (tcref: TyconRef) =
+    try
+        tcref.CompiledRepresentationForNamedType.FullName
+    with _ ->
+        tcref.DisplayName
+
+/// The closure ABI: `code` takes the closure itself and one argument
+[<NoEquality; NoComparison>]
+type Signature =
+    {
+        FuncType: int
+        Base: int
+        Argument: WType
+        Result: WType
+    }
+
+[<NoEquality; NoComparison>]
+type UnionLayout =
+    {
+        Base: int
+        /// per case, in the order of the tags: its struct (the base itself for a case without fields) and its field types
+        Cases: (int * WType list)[]
+    }
+
+type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
+    let types = ResizeArray<WTypeDeclEntry>()
+    let memo = Dictionary<string, int>()
+    let unions = Dictionary<string, UnionLayout>()
+
+    let add name definition =
+        types.Add { Name = $"{name}_{types.Count}"; Def = definition }
+        types.Count - 1
+
+    let define index definition =
+        types[index] <- { types[index] with Def = definition }
+
+    let getOrAdd key name definition =
+        match memo.TryGetValue key with
+        | true, index -> index
+        | _ ->
+            let index = add name (definition ())
+            memo[key] <- index
+            index
+
+    let field name ty isMutable =
+        { Name = name; Type = ty; Mutable = isMutable }
+
+    // index 0: the base of all closures; index 1: strings and every array of 32-bit elements, `char[]` among them
+    do
+        add "AnyFn" (WTypeDef.Struct([], None)) |> ignore
+        add "chars" (WTypeDef.Array(WType.I32, true)) |> ignore
+        memo["array:i32"] <- 1
+
+    member _.Types = List.ofSeq types
+
+    member this.Shape(ty: TType) : Shape =
+        match stripTyEqnsAndMeasureEqns g ty with
+        | TType_tuple(_, elements) -> Shape.Tuple elements
+        | TType_fun(domain, codomain, _) -> Shape.Function(domain, codomain)
+        | ty when isArray1DTy g ty -> Shape.Array(destArrayTy g ty)
+        | TType_app(tcref, args, _) ->
+            let tcref =
+                match redirect tcref with
+                | ValueSome own -> own
+                | ValueNone -> tcref
+
+            match primitives.TryGetValue(fullName tcref) with
+            | true, shape -> shape
+            | _ when tcref.IsUnionTycon -> Shape.Union(tcref, args)
+            | _ when tcref.IsRecordTycon -> Shape.Record(tcref, args)
+            | _ when tcref.IsFSharpException -> Shape.Exception
+            | _ -> unsupported tcref.Range "the type %s" (fullName tcref)
+        | TType_ucase(ucref, args) -> Shape.Union(ucref.TyconRef, args)
+        | TType_forall(_, body) -> this.Shape body
+        | TType_var _
+        | TType_measure _ -> Shape.Opaque
+        | TType_anon _ -> unsupported Range.range0 "anonymous records"
+
+    /// A name for a type that is the same for equal types: the key of generic instantiations
+    member this.Key(ty: TType) : string =
+        match this.Shape ty with
+        | Shape.Int32(bits, signed) -> $"i{bits}{(if signed then 's' else 'u')}"
+        | Shape.Int64 signed -> if signed then "l" else "ul"
+        | Shape.Float32 -> "f"
+        | Shape.Float64 -> "d"
+        | Shape.String -> "S"
+        | Shape.Array element -> $"[{this.Key element}]"
+        | Shape.Tuple elements -> $"({this.Keys elements})"
+        | Shape.Function(domain, codomain) -> $"({this.Key domain}>{this.Key codomain})"
+        | Shape.Record(tcref, args)
+        | Shape.Union(tcref, args) ->
+            if args.IsEmpty then
+                $"{tcref.LogicalName}@{tcref.Stamp}"
+            else
+                $"{tcref.LogicalName}@{tcref.Stamp}<{this.Keys args}>"
+        | Shape.Exception -> "exn"
+        | Shape.Opaque -> "o"
+
+    member this.Keys(tys: TType list) =
+        tys |> List.map this.Key |> String.concat ","
+
+    member this.WType(ty: TType) : WType =
+        match this.Shape ty with
+        | Shape.Int32 _ -> WType.I32
+        | Shape.Int64 _ -> WType.I64
+        | Shape.Float32 -> WType.F32
+        | Shape.Float64 -> WType.F64
+        | Shape.String -> WType.Ref(StringTypeIdx, true)
+        | Shape.Array element -> WType.Ref(this.ArrayType element, true)
+        | Shape.Tuple elements -> WType.Ref(this.TupleType(elements |> List.map this.WType), true)
+        | Shape.Function _ -> WType.Ref(AnyFnTypeIdx, true)
+        | Shape.Record(tcref, args) -> WType.Ref(this.RecordType(tcref, args), true)
+        | Shape.Union(tcref, args) -> WType.Ref((this.Union(tcref, args)).Base, true)
+        | Shape.Exception -> WType.Ref(this.ExceptionType, true)
+        | Shape.Opaque -> WType.AnyRef
+
+    member this.ArrayTypeOf(element: WType) : int =
+        getOrAdd $"array:{wTypeKey element}" "array" (fun () -> WTypeDef.Array(element, true))
+
+    member this.ArrayType(element: TType) : int = this.ArrayTypeOf(this.WType element)
+
+    member _.TupleType(elements: WType list) : int =
+        getOrAdd $"tuple:{wTypesKey elements}" "tuple" (fun () ->
+            WTypeDef.Struct([ for i, ty in List.indexed elements -> field $"_{i}" ty false ], None))
+
+    /// (kind, message): what `failwith`, `invalidArg` and F# exceptions throw
+    member _.ExceptionType: int =
+        getOrAdd "exn" "exn" (fun () ->
+            WTypeDef.Struct([ field "kind" WType.I32 false; field "message" (WType.Ref(StringTypeIdx, true)) false ], None))
+
+    member private this.Instantiate(tcref: TyconRef, args: TType list, ty: TType) =
+        instType (mkTyparInst (tcref.Typars) args) ty
+
+    member this.FieldTypes(tcref: TyconRef, args: TType list) : TType list =
+        [ for f in tcref.TrueInstanceFieldsAsList -> this.Instantiate(tcref, args, f.FormalType) ]
+
+    member this.RecordType(tcref: TyconRef, args: TType list) : int =
+        let key = this.Key(TType_app(tcref, args, g.knownWithoutNull))
+
+        match memo.TryGetValue key with
+        | true, index -> index
+        | _ ->
+            // the index is taken before the fields are looked at: a record may refer to itself
+            let index = add tcref.LogicalName (WTypeDef.Struct([], None))
+            memo[key] <- index
+
+            let fields =
+                List.map2
+                    (fun (f: RecdField) ty -> field f.LogicalName (this.WType ty) f.IsMutable)
+                    tcref.TrueInstanceFieldsAsList
+                    (this.FieldTypes(tcref, args))
+
+            define index (WTypeDef.Struct(fields, None))
+            index
+
+    member this.CaseTypes(tcref: TyconRef, args: TType list, case: UnionCase) : TType list =
+        [ for f in case.RecdFields -> this.Instantiate(tcref, args, f.FormalType) ]
+
+    member this.Union(tcref: TyconRef, args: TType list) : UnionLayout =
+        let key = this.Key(TType_app(tcref, args, g.knownWithoutNull))
+
+        match unions.TryGetValue key with
+        | true, layout -> layout
+        | _ ->
+            let tag = field "tag" WType.I32 false
+            let baseIndex = add tcref.LogicalName (WTypeDef.Struct([ tag ], None))
+            let cases = tcref.UnionCasesAsList
+
+            // registered before the fields are looked at, so that a union may refer to itself
+            let layout =
+                {
+                    Base = baseIndex
+                    Cases = [| for _ in cases -> baseIndex, [] |]
+                }
+
+            unions[key] <- layout
+
+            cases
+            |> List.iteri (fun i case ->
+                let fields = this.CaseTypes(tcref, args, case) |> List.map this.WType
+
+                if not fields.IsEmpty then
+                    let fieldDefs = [ for i, ty in List.indexed fields -> field $"_{i}" ty false ]
+                    let index = add $"{tcref.LogicalName}_{case.LogicalName}" (WTypeDef.Struct(tag :: fieldDefs, Some baseIndex))
+                    layout.Cases[i] <- index, fields)
+
+            layout
+
+    member this.Signature(argument: WType, result: WType) : Signature =
+        let key = $"{wTypeKey argument}>{wTypeKey result}"
+
+        let funcType =
+            getOrAdd $"code:{key}" "code" (fun () ->
+                WTypeDef.Func([ WType.Ref(AnyFnTypeIdx, false); argument ], result))
+
+        let baseType =
+            getOrAdd $"closure:{key}" "closure" (fun () ->
+                WTypeDef.Struct([ field "code" (WType.Ref(funcType, true)) false ], Some AnyFnTypeIdx))
+
+        {
+            FuncType = funcType
+            Base = baseType
+            Argument = argument
+            Result = result
+        }
+
+    /// The struct of one closure: the code and what it captured.  `captureMutable` for the members of a recursive group.
+    member this.ClosureType(signature: Signature, captures: WType list, captureMutable: bool) : int =
+        getOrAdd $"env:{signature.Base}:{captureMutable}:{wTypesKey captures}" "env" (fun () ->
+            let code = field "code" (WType.Ref(signature.FuncType, true)) false
+            let captured = [ for i, ty in List.indexed captures -> field $"c{i}" ty captureMutable ]
+            WTypeDef.Struct(code :: captured, Some signature.Base))

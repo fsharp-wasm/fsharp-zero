@@ -3858,7 +3858,6 @@ type FSharpCheckProjectResults
 
         FSharpAssemblySignature(tcGlobals, thisCcu, ccuSig, tcImports, topAttribs, ccuSig)
 
-    // TODO: Looks like we don't need this
     member _.TypedImplementationFiles =
         if not keepAssemblyContents then
             invalidOp
