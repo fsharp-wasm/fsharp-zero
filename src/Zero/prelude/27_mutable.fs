@@ -388,6 +388,7 @@ module Stacks =
 
 module StringBuilders =
     let New_ () : StringBuilder = { Buffer = ResizeArrays.New_i 16 }
+    let New_i (capacity: int) : StringBuilder = { Buffer = ResizeArrays.New_i capacity }
 
     let Append_s (builder: StringBuilder) (text: string) =
         if not (isNull text) then

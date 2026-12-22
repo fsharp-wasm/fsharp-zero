@@ -133,11 +133,21 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
     member _.Types = List.ofSeq types
 
+    /// what the keys or values of a dictionary are: a sequence here, a collection class of its own in .NET
+    member private _.AsSequence(ty: TType) : TType voption =
+        match stripTyEqns g ty with
+        | TType_app(tcref, [ key; value ], _) ->
+            match fullName tcref with
+            | "System.Collections.Generic.Dictionary`2.KeyCollection" -> ValueSome(mkSeqTy g key)
+            | "System.Collections.Generic.Dictionary`2.ValueCollection" -> ValueSome(mkSeqTy g value)
+            | _ -> ValueNone
+        | _ -> ValueNone
+
     /// whether F# sees the type as `seq<'T>`, whatever stands for it here
-    member _.IsSeq(ty: TType) =
+    member this.IsSeq(ty: TType) =
         match stripTyEqns g ty with
         | TType_app(tcref, [ _ ], _) -> fullName tcref = "System.Collections.Generic.IEnumerable`1"
-        | _ -> false
+        | _ -> (this.AsSequence ty).IsSome
 
     /// the F# function type of a delegate of .NET
     member _.DelegateTy(ty: TType) : TType option =
@@ -162,6 +172,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | ty when isArray1DTy g ty -> Shape.Array(destArrayTy g ty)
         // a delegate is the function it stands for
         | ty when (this.DelegateTy ty).IsSome -> this.Shape((this.DelegateTy ty).Value)
+        | ty when (this.AsSequence ty).IsSome -> this.Shape((this.AsSequence ty).Value)
         | TType_app(tcref, args, _) ->
             let tcref =
                 match redirect tcref with

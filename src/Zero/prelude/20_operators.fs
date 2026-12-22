@@ -88,6 +88,14 @@ module FSharpList =
 
         n
 
+    let get_Item (list: 'a list) (index: int) =
+        let mutable rest = list
+
+        for _ in 1 .. index do
+            rest <- get_Tail rest
+
+        get_Head rest
+
 module OptionModule =
     let isSome (option: 'a option) = match option with Some _ -> true | None -> false
     let isNone (option: 'a option) = match option with Some _ -> false | None -> true

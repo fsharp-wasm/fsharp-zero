@@ -143,7 +143,7 @@ let private reflectionName (tcref: TyconRef) =
     String.concat "+" (compiled.Enclosing @ [ compiled.Name ])
 
 let private printers =
-    HashSet [ "printf"; "printfn"; "eprintf"; "eprintfn"; "sprintf"; "failwithf" ]
+    HashSet [ "printf"; "printfn"; "eprintf"; "eprintfn"; "sprintf"; "failwithf"; "ksprintf" ]
 
 /// .NET types the library implements: the library's type that stands for each, and the module of its methods
 let private libraryTypes =
@@ -1720,6 +1720,35 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
     // ── printf ───────────────────────────────────────────────────────────────
 
     member private this.Print(env: Env, name: string, typeArguments: TType list, arguments: Expr list, m: range) : WExpr =
+        match name, arguments with
+        | "ksprintf", continuation :: arguments ->
+            let domain, result = destFunTy g (this.TypeOf(env, continuation))
+            let signature = layout.Signature(layout.WType domain, layout.WType result)
+
+            ir.Bind(
+                this.Expr(notTail env, continuation),
+                fun continuation ->
+                    let apply line =
+                        WExpr.ClosureApply(continuation, [ line ], signature.FuncType, signature.Base, 0, signature.Result)
+
+                    this.Formatted(env, apply, List.last typeArguments, arguments, m)
+            )
+        | _ ->
+            let consume (line: WExpr) =
+                match name with
+                | "sprintf" -> line
+                | "failwithf" -> ops.Raise(Kind.Failure, line)
+                | "printfn" -> this.Runtime("writeLine", [ i32 1; line ])
+                | "printf" -> this.Runtime("write", [ i32 1; line ])
+                | "eprintfn" -> this.Runtime("writeLine", [ i32 2; line ])
+                | _ -> this.Runtime("write", [ i32 2; line ])
+
+            this.Formatted(env, consume, List.head typeArguments, arguments, m)
+
+    /// reads the format, takes a value for each hole, and hands the text to `consume`
+    member private this.Formatted
+        (env: Env, consume: WExpr -> WExpr, printer: TType, arguments: Expr list, m: range)
+        : WExpr =
         // the `PrintfFormat` constructor takes the text, and for an interpolated string the values of its holes
         let rec formatOf (e: Expr) =
             let taken (parts: Expr list) =
@@ -1734,8 +1763,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             | Expr.Op(TOp.ILCall _, _, parts, _) -> taken parts
             | _ -> unsupported m "a format that is not a literal"
 
-        match arguments, typeArguments with
-        | format :: arguments, printer :: _ ->
+        match arguments with
+        | format :: arguments ->
             let text, extra = formatOf format
 
             let segments =
@@ -1769,13 +1798,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
 
                         this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ])
 
-                match name with
-                | "sprintf" -> line
-                | "failwithf" -> ops.Raise(Kind.Failure, line)
-                | "printfn" -> this.Runtime("writeLine", [ i32 1; line ])
-                | "printf" -> this.Runtime("write", [ i32 1; line ])
-                | "eprintfn" -> this.Runtime("writeLine", [ i32 2; line ])
-                | _ -> this.Runtime("write", [ i32 2; line ])
+                consume line
 
             let render (values: (TType * WExpr) list) =
                 let rec each (segments: Format.Segment list) (values: (TType * WExpr) list) =
@@ -1815,7 +1838,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                     }
 
                 this.Apply(env, callee, arguments)
-        | _ -> unsupported m "%s without a format" name
+        | _ -> unsupported m "a printer without a format"
 
     member private _.Unboxed(e: Expr) : Expr =
         match strip e with

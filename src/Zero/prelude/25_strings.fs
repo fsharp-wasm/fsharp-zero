@@ -71,6 +71,8 @@ module Chars =
     let IsLetterOrDigit_c (c: char) = IsLetter_c c || IsDigit_c c
 
 module Strings =
+    let CompareOrdinal_ss (first: string) (second: string) = Runtime.compareStrings first second
+
     let private outOfRange (name: string) =
         invalidArg name "Index was out of range. Must be non-negative and less than the size of the collection."
 
