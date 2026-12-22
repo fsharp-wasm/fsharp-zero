@@ -173,6 +173,10 @@ let formatUnsigned (value: uint64) (flags: int) (width: int) : string =
 let formatRadix (value: uint64) (radix: int) (upper: bool) (flags: int) (width: int) : string =
     pad "" (digits value (uint64 radix) upper) flags width
 
+/// .NET's `D5`: at least that many digits
+let formatDigits (value: int64) (count: int) : string =
+    pad (if value < 0L then "-" else "") (uint64ToString (magnitude value)) 2 (if value < 0L then count + 1 else count)
+
 /// text is never padded with zeros
 let formatText (text: string) (flags: int) (width: int) : string = pad "" (orEmpty text) (flags &&& 1) width
 

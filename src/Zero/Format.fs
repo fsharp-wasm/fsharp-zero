@@ -12,6 +12,8 @@ type Hole =
         Precision: int option
         /// the letter of the specifier; 'P' for a hole of an interpolated string without one
         Kind: char
+        /// the .NET format of a hole of an interpolated string: `F2` in `{x:F2}`
+        Net: string
     }
 
 type Segment =
@@ -19,7 +21,7 @@ type Segment =
     | Hole of Hole
 
 let private specifier =
-    Regex(@"%(?:%|(?<flags>[-0+ ]*)(?<width>\d+)?(?:\.(?<precision>\d+))?(?<kind>[a-zA-Z])(?<interpolated>(?<=P)\(\)|%P\(\))?)")
+    Regex(@"%(?:%|(?<flags>[-0+ ]*)(?<width>\d+)?(?:\.(?<precision>\d+))?(?<kind>[a-zA-Z])(?<interpolated>(?<=P)\((?<net>[^)]*)\)|%P\(\))?)")
 
 let private flag =
     function
@@ -28,7 +30,7 @@ let private flag =
     | '+' -> 4
     | _ -> 8
 
-/// `None` for what is not compiled: `*` widths and .NET format strings inside an interpolation hole
+/// `None` for what is not compiled: `*` widths
 let parse (format: string) : Segment list option =
     let segments = Collections.Generic.List<Segment>()
     let mutable at = 0
@@ -59,6 +61,7 @@ let parse (format: string) : Segment list option =
                         Width = defaultArg (number "width") 0
                         Precision = number "precision"
                         Kind = m.Groups["kind"].Value[0]
+                        Net = m.Groups["net"].Value
                     }
             )
 

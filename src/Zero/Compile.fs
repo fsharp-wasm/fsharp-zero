@@ -1705,11 +1705,18 @@ type Compiler(g: TcGlobals) as this =
     // ── printf ───────────────────────────────────────────────────────────────
 
     member private this.Print(env: Env, name: string, typeArguments: TType list, arguments: Expr list, m: range) : WExpr =
+        // the `PrintfFormat` constructor takes the text, and for an interpolated string the values of its holes
         let rec formatOf (e: Expr) =
+            let taken (parts: Expr list) =
+                match parts with
+                | [ Expr.Op(TOp.Tuple _, _, Expr.Const(Const.String text, _, _) :: rest, _) ]
+                | Expr.Const(Const.String text, _, _) :: rest -> text, rest
+                | _ -> unsupported m "a format that is not a literal"
+
             match strip e with
             | Expr.Op(TOp.Coerce, _, [ inner ], _) -> formatOf inner
-            | Expr.App(_, _, _, Expr.Const(Const.String text, _, _) :: rest, _)
-            | Expr.Op(TOp.ILCall _, _, Expr.Const(Const.String text, _, _) :: rest, _) -> text, rest
+            | Expr.App(_, _, _, parts, _)
+            | Expr.Op(TOp.ILCall _, _, parts, _) -> taken parts
             | _ -> unsupported m "a format that is not a literal"
 
         match arguments, typeArguments with
@@ -1851,6 +1858,29 @@ type Compiler(g: TcGlobals) as this =
             let value = ops.Convert(m, Shape.Float64, shape, value)
             let name = if hole.Kind = 'g' then "floatToGeneral" else "floatToString"
             this.Runtime("formatNumber", [ this.Runtime(name, [ value ]); flags; width ])
+        | 'P' when hole.Net <> "" ->
+            let precision = hole.Net.Substring 1
+            let digits = if precision = "" then None else Some(Int32.Parse precision)
+
+            match hole.Net[0] with
+            | 'F'
+            | 'f' ->
+                let value = ops.Convert(m, Shape.Float64, shape, value)
+                text (this.Runtime("floatToFixed", [ value; i32 (defaultArg digits 2) ]))
+            | 'D'
+            | 'd' when not shape.IsFloat ->
+                text (this.Runtime("formatDigits", [ signed64 (); i32 (defaultArg digits 1) ]))
+            | 'X'
+            | 'x' when not shape.IsFloat ->
+                let upper = if hole.Net[0] = 'X' then 1 else 0
+
+                text (
+                    this.Runtime(
+                        "formatRadix",
+                        [ unsigned64 (); i32 16; i32 upper; i32 2; i32 (defaultArg digits 1) ]
+                    )
+                )
+            | _ -> unsupported m "the .NET format \"%s\"" hole.Net
         | 'O'
         | 'P' -> text (printer.Text(m, ty, value))
         | 'A' -> text (printer.Pretty(m, ty, value))

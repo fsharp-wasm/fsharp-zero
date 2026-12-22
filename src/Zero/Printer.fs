@@ -86,7 +86,19 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
         | Shape.Exception -> WExpr.StructGet(value, 1, text)
         | Shape.Object _
         | Shape.Opaque -> host.ToString value
-        | Shape.Tuple _
+        // .NET's tuples show their items by `ToString`, without the quotes of `%A`
+        | Shape.Tuple elements ->
+            ir.Bind(
+                value,
+                fun value ->
+                    let items =
+                        elements
+                        |> List.mapi (fun i element ->
+                            this.Text(m, element, WExpr.StructGet(value, i, layout.WType element)))
+                        |> List.reduce (fun all item -> concat [ all; ir.Literal ", "; item ])
+
+                    concat [ ir.Literal "("; items; ir.Literal ")" ]
+            )
         | Shape.Record _
         | Shape.Union _ -> this.Pretty(m, ty, value)
         | _ -> unsupported m "the text of a value of this type"
