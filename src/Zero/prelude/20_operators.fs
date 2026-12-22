@@ -6,6 +6,12 @@ module Operators =
     let op_ComposeRight (f: 'a -> 'b) (g: 'b -> 'c) (x: 'a) : 'c = g (f x)
     let op_ComposeLeft (g: 'b -> 'c) (f: 'a -> 'b) (x: 'a) : 'c = g (f x)
     let seq (source: Sequence<'a>) = source
+    let defaultArg (value: 'a option) (fallback: 'a) = match value with Some x -> x | None -> fallback
+    let fst (first: 'a, _: 'b) = first
+    let snd (_: 'a, second: 'b) = second
+    let ignore (_: 'a) = ()
+    let id (value: 'a) = value
+    let (|KeyValue|) (pair: KeyValue<'k, 'v>) = pair.Key, pair.Value
 
     /// `[ a .. b ]`; stops at `b` without computing its successor, which may not exist
     let op_Range (first: 'a) (last: 'a) =

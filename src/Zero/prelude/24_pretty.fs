@@ -41,22 +41,26 @@ let sequence (opening: string) (separator: string) (items: string[]) (closing: s
 
     Runtime.concat result closing
 
-let list (show: 'a -> string) (items: 'a list) : string =
-    let count = ListModule.length items
+/// `[a; b]`, `set [a; b]`, `map [(k, v)]`: a list after its opening
+let bracketed (opening: string) (show: 'a -> string) (items: 'a list) : string =
     let texts = ListModule.map show (ListModule.truncate shown items)
-    let texts = if count > shown then ListModule.append texts [ "..." ] else texts
-    sequence "[" "; " (ListModule.toArray texts) "]"
+    let texts = if ListModule.length items > shown then ListModule.append texts [ "..." ] else texts
+    sequence opening "; " (ListModule.toArray texts) "]"
+
+let list (show: 'a -> string) (items: 'a list) : string = bracketed "[" show items
 
 let array (show: 'a -> string) (items: 'a[]) : string =
     let count = items.Length
     let size = if count > shown then shown + 1 else count
     sequence "[|" "; " (ArrayModule.init size (fun i -> if i = shown then "..." else show items.[i])) "|]"
 
+/// .NET's `KeyValuePair`
+let keyValue (key: string) (value: string) : string =
+    sequence "[" ", " [| key; value |] "]"
+
+// only as much of a sequence is computed as is shown
 let seqLayout (show: 'a -> string) (items: Sequence<'a>) : string =
-    let taken = SeqModule.toList (SeqModule.truncate (shown + 1) items)
-    let texts = ListModule.map show (ListModule.truncate shown taken)
-    let texts = if ListModule.length taken > shown then ListModule.append texts [ "..." ] else texts
-    sequence "seq [" "; " (ListModule.toArray texts) "]"
+    bracketed "seq [" show (SeqModule.toList (SeqModule.truncate (shown + 1) items))
 
 /// `{ Name = value`, one field a line
 let record (names: string[]) (values: string[]) : string =

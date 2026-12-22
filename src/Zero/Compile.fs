@@ -154,7 +154,8 @@ type Compiler(g: TcGlobals) as this =
                 | _ -> ValueNone
         )
 
-    let ops = Operators(layout, ir, fun name args -> this.Runtime(name, args))
+    let ops =
+        Operators(layout, ir, (fun name args -> this.Runtime(name, args)), (fun ty -> this.Collection ty))
 
     let printer =
         Printer(
@@ -422,7 +423,7 @@ type Compiler(g: TcGlobals) as this =
     /// A function of the runtime library, by name
     member this.Runtime(name: string, types: TType list, arguments: WExpr list) : WExpr =
         let fn =
-            [ "Runtime"; "Float"; "Pretty"; "Sequences"; "Strings"; "Chars"; "Numbers" ]
+            [ "Runtime"; "Float"; "Pretty"; "Sequences"; "Strings"; "Chars"; "Numbers"; "Collections"; "SetOperators" ]
             |> List.tryPick (fun container ->
                 match library.TryGetValue(struct (container, name)) with
                 | true, fn -> Some fn
@@ -509,7 +510,8 @@ type Compiler(g: TcGlobals) as this =
     member private this.External
         (env: Env, vref: ValRef, typeArguments: TType list, arguments: Expr list, m: range)
         : WExpr =
-        let name = vref.LogicalName
+        // a constructor of FSharp.Core's types is a function called `New` here
+        let name = if vref.LogicalName = ".ctor" then "New" else vref.LogicalName
 
         let container =
             match vref.ApparentEnclosingEntity with
@@ -1053,11 +1055,33 @@ type Compiler(g: TcGlobals) as this =
            | TType_app(tcref, _, _), (true, own) -> fullName tcref = fullName own
            | _ -> false
 
+    /// Map and Set are trees; comparing and enumerating them goes through their entries as a list
+    member private this.Collection(ty: TType) : (TType * (WExpr -> WExpr)) option =
+        match stripTyEqns g ty with
+        | TType_app(tcref, args, _) ->
+            let view element name =
+                Some(mkListTy g element, fun value -> this.Runtime(name, args, [ value ]))
+
+            match fullName tcref with
+            | "Microsoft.FSharp.Collections.FSharpMap`2"
+            | "FSharp.Zero.Prelude.MapOf`2" ->
+                let pair = redirected["System.Collections.Generic.KeyValuePair`2"]
+                view (TType_app(pair, args, g.knownWithoutNull)) "mapEntries"
+            | "Microsoft.FSharp.Collections.FSharpSet`1"
+            | "FSharp.Zero.Prelude.SetOf`1" -> view args.Head "setItems"
+            | _ -> None
+        | _ -> None
+
     /// F# passes a list, an array or a string where a sequence is expected, often without saying so in the tree
     member private this.Adapt(value: WExpr, actual: TType, formal: TType) : WExpr =
         if not (this.IsSequence formal) || this.IsSequence actual then
             value
         else
+            let value, actual =
+                match this.Collection actual with
+                | Some(items, convert) -> convert value, items
+                | None -> value, actual
+
             let from, element =
                 if isListTy g actual then "ofList", destListTy g actual
                 elif isArray1DTy g actual then "ofArray", destArrayTy g actual
@@ -1159,6 +1183,12 @@ type Compiler(g: TcGlobals) as this =
 
             // the parameters of a static member come as one tupled group or curried
             callee.Invoke false values
+
+        // operators of FSharp.Core's types that the library stands for: `+` and `-` of sets
+        | _, ("op_Addition" | "op_Subtraction"), [ _; _ ] when (this.Collection types.Head).IsSome ->
+            match stripTyEqns g types.Head with
+            | TType_app(_, args, _) -> this.Runtime(name, args, values)
+            | _ -> unsupported m "%s of this type" name
 
         | _,
           ("op_Addition" | "op_Subtraction" | "op_Multiply" | "op_Division" | "op_Modulus" | "op_BitwiseAnd" | "op_BitwiseOr" | "op_ExclusiveOr"),
@@ -1842,6 +1872,11 @@ type Compiler(g: TcGlobals) as this =
             | Expr.Op(TOp.Coerce, _, [ e ], _) -> stripCoerce e
             | e -> e
 
+        let sourceType, compiled =
+            match this.Collection sourceType with
+            | Some(items, convert) -> items, (fun () -> convert (this.Expr(env, source)))
+            | None -> sourceType, (fun () -> this.Expr(env, source))
+
         match stripCoerce source with
         | Expr.App(f, _, _, bounds, m) when
             (match strip f with
@@ -1876,7 +1911,7 @@ type Compiler(g: TcGlobals) as this =
 
             WExpr.LetMut(
                 cursorName,
-                this.Expr(env, source),
+                compiled (),
                 this.Loop(
                     (fun () -> equalsI32 (WExpr.StructGet(cursor, 0, WType.I32)) (i32 1)),
                     [
@@ -1890,7 +1925,7 @@ type Compiler(g: TcGlobals) as this =
             let index = WExpr.LocalGet(indexName, WType.I32)
 
             ir.Bind(
-                this.Expr(env, source),
+                compiled (),
                 fun array ->
                     WExpr.LetMut(
                         indexName,
@@ -1913,7 +1948,7 @@ type Compiler(g: TcGlobals) as this =
                 match layout.Shape sourceType with
                 | Shape.Record(tcref, args) ->
                     let record = layout.RecordType(tcref, args)
-                    let start = WExpr.StructGet(this.Expr(env, source), 0, layout.WType(mkFunTy g g.unit_ty produce))
+                    let start = WExpr.StructGet(compiled (), 0, layout.WType(mkFunTy g g.unit_ty produce))
                     ignore record
                     let signature = layout.Signature(WType.I32, layout.WType produce)
                     WExpr.ClosureApply(start, [ unitValue ], signature.FuncType, signature.Base, 0, signature.Result)
@@ -2093,7 +2128,7 @@ type Compiler(g: TcGlobals) as this =
             | Some exn -> WExpr.Throw exn
             | None -> unsupported m "reraise outside a handler"
         // a method on a value of a type parameter takes the address of a copy: the values here are not changed by it
-        | TOp.LValueOp(LAddrOf _, vref), [] when vref.LogicalName = "copyOfStruct" -> this.Expr(env, exprForValRef m vref)
+        | TOp.LValueOp(LAddrOf _, vref), [] when not vref.IsMutable || vref.LogicalName = "copyOfStruct" -> this.Expr(env, exprForValRef m vref)
         | TOp.LValueOp(LSet, vref), [ assigned ] ->
             let assigned = value assigned
 
@@ -2220,6 +2255,8 @@ type Compiler(g: TcGlobals) as this =
             let value = if exprWType value = self then value else WExpr.Cast(value, self)
             objects.Dispatch(slot, value, [ unitValue ], false)
         | "System.String", "get_Length", [ text ] -> WExpr.ArrayLen text
+        | "System.Collections.Generic.KeyValuePair`2", ("get_Key" | "get_Value"), [ pair ] ->
+            WExpr.StructGet(pair, (if method.Name = "get_Key" then 0 else 1), layout.WType result)
         | ("System.String" | "System.Char"), name, _ when this.HasMethod(owner, name, types) ->
             this.Runtime(this.MethodName(name, types, method), values)
         | "System.Int32", "Parse", [ text ] -> this.Runtime("parseInt32", [ text ])
@@ -2265,6 +2302,9 @@ type Compiler(g: TcGlobals) as this =
                 for tycon in tycons do
                     match tycon.LogicalName with
                     | "Sequence`1" -> redirected["System.Collections.Generic.IEnumerable`1"] <- mkLocalEntityRef tycon
+                    | "KeyValue`2" -> redirected["System.Collections.Generic.KeyValuePair`2"] <- mkLocalEntityRef tycon
+                    | "MapOf`2" -> redirected["Microsoft.FSharp.Collections.FSharpMap`2"] <- mkLocalEntityRef tycon
+                    | "SetOf`1" -> redirected["Microsoft.FSharp.Collections.FSharpSet`1"] <- mkLocalEntityRef tycon
                     | _ -> ()
 
             for binding in bindings do

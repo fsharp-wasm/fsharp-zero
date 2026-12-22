@@ -91,6 +91,20 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
         match layout.Shape ty with
         | Shape.Record(_, [ element ]) when layout.IsSeq ty ->
             host.Call "seqLayout" [ element ] [ this.Each(m, element); value ]
+        | Shape.Record(tcref, [ key; item ]) when fullName tcref = "FSharp.Zero.Prelude.KeyValue`2" ->
+            ir.Bind(
+                value,
+                fun pair ->
+                    let part i (ty: TType) =
+                        this.Pretty(m, ty, WExpr.StructGet(pair, i, layout.WType ty))
+
+                    host.Call "keyValue" [] [ part 0 key; part 1 item ]
+            )
+        | Shape.Record(tcref, ([ key; item ] as args)) when fullName tcref = "FSharp.Zero.Prelude.MapOf`2" ->
+            let pair = mkRefTupledTy g args
+            host.Call "bracketed" [ pair ] [ ir.Literal "map ["; this.Each(m, pair); host.Call "mapPairs" [ key; item ] [ value ] ]
+        | Shape.Record(tcref, [ element ]) when fullName tcref = "FSharp.Zero.Prelude.SetOf`1" ->
+            host.Call "bracketed" [ element ] [ ir.Literal "set ["; this.Each(m, element); host.Call "setItems" [ element ] [ value ] ]
         | _ when typeEquiv g ty g.char_ty -> call "character" [ value ]
         | _ when typeEquiv g ty g.bool_ty -> WExpr.If(value, ir.Literal "true", ir.Literal "false", text)
         | Shape.String -> call "quoted" [ value ]

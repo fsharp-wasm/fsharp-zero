@@ -1,6 +1,9 @@
 /// `seq<'T>`: something that starts an enumeration, which is a function yielding the next element until `None`.
 namespace FSharp.Zero.Prelude
 
+/// stands for .NET's `KeyValuePair`, which enumerating a map yields
+type KeyValue<'K, 'V> = { Key: 'K; Value: 'V }
+
 type Sequence<'T> = { Start: unit -> (unit -> 'T option) }
 
 module Sequences =
