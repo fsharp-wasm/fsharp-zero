@@ -232,6 +232,17 @@ module internal TupleCompilation =
 
     val DetectAndOptimizeForEachExpression: TcGlobals -> OptimizeForExpressionOptions -> Expr -> Expr
 
+    /// A `for x in source do body` as the checker builds it: source type, source, x, body and the ranges
+    [<return: Struct>]
+    val (|CompiledForEachExpr|_|):
+        TcGlobals ->
+        Expr ->
+            (TType *
+            Expr *
+            Val *
+            Expr *
+            (range * DebugPointAtBinding * DebugPointAtBinding * DebugPointAtInOrTo * range * range * DebugPointAtWhile * range)) voption
+
     val BindUnitVars: TcGlobals -> Val list * ArgReprInfo list * Expr -> Val list * Expr
 
     val mkUnitDelayLambda: TcGlobals -> range -> Expr -> Expr

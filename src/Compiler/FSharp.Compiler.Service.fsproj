@@ -398,6 +398,8 @@
     <Compile Include="Checking\PostInferenceChecks.fs" />
     <Compile Include="Checking\TailCallChecks.fsi" />
     <Compile Include="Checking\TailCallChecks.fs" />
+    <Compile Include="Checking\TerminationChecks.fsi" />
+    <Compile Include="Checking\TerminationChecks.fs" />
     <Compile Include="Checking\CheckBasics.fsi" />
     <Compile Include="Checking\CheckBasics.fs" />
     <Compile Include="Checking\CheckRecordSyntaxHelpers.fsi" />

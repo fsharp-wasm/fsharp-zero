@@ -1831,3 +1831,5 @@ featureExceptionFieldSerializationSupport,"emit GetObjectData and field-restorin
 featureErrorOnMissingSignatureAttribute,"error (rather than warning) when an enforced compiler-semantic attribute is present in the .fs but missing from the .fsi"
 featureAccessProtectedBaseFieldFromClosure,"Access a protected base-class field from a closure inside a member"
 featureImprovedImpliedArgumentNamesPartTwo,"Improved implied argument names with partial application"
+3891,tcTerminationNotProven,"'%s' is marked Terminating, but termination is not proven: a recursion through '%s' has no argument that gets structurally smaller on every round."
+3892,tcTerminationLoop,"'%s' is marked Terminating, but '%s' contains a loop whose end is not proven (while, or a for-in loop compiled to it)."

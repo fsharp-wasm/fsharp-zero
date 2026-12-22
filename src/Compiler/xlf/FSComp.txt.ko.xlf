@@ -1852,6 +1852,16 @@
         <target state="translated">SynType.Or는 이 선언에서 허용되지 않습니다.</target>
         <note />
       </trans-unit>
+      <trans-unit id="tcTerminationLoop">
+        <source>'{0}' is marked Terminating, but '{1}' contains a loop whose end is not proven (while, or a for-in loop compiled to it).</source>
+        <target state="new">'{0}' is marked Terminating, but '{1}' contains a loop whose end is not proven (while, or a for-in loop compiled to it).</target>
+        <note />
+      </trans-unit>
+      <trans-unit id="tcTerminationNotProven">
+        <source>'{0}' is marked Terminating, but termination is not proven: a recursion through '{1}' has no argument that gets structurally smaller on every round.</source>
+        <target state="new">'{0}' is marked Terminating, but termination is not proven: a recursion through '{1}' has no argument that gets structurally smaller on every round.</target>
+        <note />
+      </trans-unit>
       <trans-unit id="tcTraitHasMultipleSupportTypes">
         <source>The trait '{0}' invoked by this call has multiple support types. This invocation syntax is not permitted for such traits. See https://aka.ms/fsharp-srtp for guidance.</source>
         <target state="translated">이 호출에서 호출한 '{0}' 특성에는 여러 지원 유형이 있습니다. 이러한 특성에는 이 호출 구문을 사용할 수 없습니다. 지침은 https://aka.ms/fsharp-srtp를 참조하세요.</target>

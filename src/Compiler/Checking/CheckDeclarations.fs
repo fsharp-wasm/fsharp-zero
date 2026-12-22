@@ -5992,6 +5992,9 @@ let CheckOneImplFile
 
         let implFile = CheckedImplFile (qualNameOfFile, implFileTy, implFileContents, hasExplicitEntryPoint, isScript, anonRecdTypes, namedDebugPointsForInlinedCode)
 
+        if not (checkForErrors()) then
+            TerminationChecks.CheckImplFile(g, implFile)
+
         return (topAttrs, implFile, envAtEnd, cenv.createsGeneratedProvidedTypes)
      } 
    
