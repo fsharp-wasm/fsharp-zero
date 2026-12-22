@@ -433,6 +433,8 @@ module Lazy =
     let Force (deferred: Deferred<'T>) = Deferreds.get_Value_ deferred
 
 module ExtraTopLevelOperators =
+    let async: AsyncBuilderOf = { Name = "async" }
+
     let set (items: Sequence<'T>) = SetModule.ofSeq items
 
     /// .NET's read-only dictionary; nothing here writes to it

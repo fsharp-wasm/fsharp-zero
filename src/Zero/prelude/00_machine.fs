@@ -10,6 +10,7 @@ let memorySize () : int = instruction ()
 let memoryGrow (pages: int) : int = instruction ()
 let fdWrite (fd: int) (iovs: int) (count: int) (written: int) : int = instruction ()
 let procExit (code: int) : unit = instruction ()
+let pollOneoff (subscriptions: int) (events: int) (count: int) (written: int) : int = instruction ()
 /// a trap: the host reports the program as aborted
 let abort () : unit = instruction ()
 

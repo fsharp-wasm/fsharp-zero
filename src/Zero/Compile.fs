@@ -191,6 +191,9 @@ let private standsFor =
         yield "KeyValue`2", "System.Collections.Generic.KeyValuePair`2"
         yield "MapOf`2", "Microsoft.FSharp.Collections.FSharpMap`2"
         yield "SetOf`1", "Microsoft.FSharp.Collections.FSharpSet`1"
+        yield "AsyncOf`1", "Microsoft.FSharp.Control.FSharpAsync`1"
+        yield "AsyncBuilderOf", "Microsoft.FSharp.Control.FSharpAsyncBuilder"
+        yield "CancellationOf", "System.Threading.CancellationToken"
     ]
 
 /// With `survey`, what cannot be compiled is reported and compilation goes on; the module is then not usable
@@ -603,7 +606,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             | true, fn ->
                 let (ValReprInfo(_, groups, _)) = arityOfVal vref.Deref
                 // a property's getter takes a unit, which the library's function does not
-                let getter = vref.IsMember && groups.Length > 0 && List.isEmpty (List.last groups)
+                let getter =
+                    match vref.MemberInfo with
+                    | Some info when info.MemberFlags.MemberKind = SynMemberKind.PropertyGet ->
+                        groups.Length > 0 && List.isEmpty (List.last groups)
+                    | _ -> false
 
                 // the prelude's type parameters are found by matching its signature against FSharp.Core's
                 let actual =
@@ -1534,6 +1541,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         | "Wasm", "memoryGrow", [ pages ] -> WExpr.MemoryGrow pages
         | "Wasm", "fdWrite", _ -> WExpr.Call("fd_write", values, WType.I32)
         | "Wasm", "procExit", _ -> effect (WExpr.Call("proc_exit", values, WType.Void))
+        | "Wasm", "pollOneoff", _ -> WExpr.Call("poll_oneoff", values, WType.I32)
         // the IR has no `unreachable`: a cast of null to a non-null type traps the same way
         | "Wasm", "abort", _ ->
             let never = layout.ExceptionType
@@ -3185,6 +3193,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                 [
                     import "fd_write" [ WType.I32; WType.I32; WType.I32; WType.I32 ] WType.I32
                     import "proc_exit" [ WType.I32 ] WType.Void
+                    import "poll_oneoff" [ WType.I32; WType.I32; WType.I32; WType.I32 ] WType.I32
                 ]
             Functions = ir.Functions
             Globals = carrier :: ir.Globals

@@ -147,6 +147,20 @@ let write (fd: int) (text: string) : unit =
 
 let writeLine (fd: int) (text: string) : unit = write fd (concat text "\n")
 
+/// one subscription of WASI's `poll_oneoff` to the monotonic clock: 48 bytes at 16, its event at 64, their number at 96
+let sleep (milliseconds: int64) : unit =
+    if Wasm.memorySize () = 0 then
+        Wasm.memoryGrow 1 |> ignore
+
+    for i in 0..11 do
+        Wasm.store32 (16 + 4 * i) 0
+
+    let nanoseconds = milliseconds * 1000000L
+    Wasm.store32 32 1
+    Wasm.store32 40 (int nanoseconds)
+    Wasm.store32 44 (int (nanoseconds >>> 32))
+    Wasm.pollOneoff 16 64 1 96 |> ignore
+
 // ── printf ───────────────────────────────────────────────────────────────────
 // flags: 1 '-', 2 '0', 4 '+', 8 ' '
 
