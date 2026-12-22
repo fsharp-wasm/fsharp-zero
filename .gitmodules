@@ -1,3 +1,6 @@
 [submodule "vendor/fsharp-wasm"]
 	path = vendor/fsharp-wasm
 	url = ../fsharp-wasm.git
+[submodule "vendor/fsharp-wasm-core"]
+	path = vendor/fsharp-wasm-core
+	url = ../fsharp-wasm-core.git

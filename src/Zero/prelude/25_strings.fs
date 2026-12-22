@@ -276,62 +276,44 @@ module Numbers =
     let private invalid (text: string) =
         failwith (Runtime.concatAll [| "The input string '"; text; "' was not in a correct format." |])
 
-    /// an optionally signed decimal integer with surrounding white space
-    let tryInteger (text: string) (low: int64) (high: int64) : int64 option =
-        let text = Strings.Trim_ text
-        let negative = text.Length > 0 && text.[0] = '-'
-        let start = if text.Length > 0 && (text.[0] = '-' || text.[0] = '+') then 1 else 0
-        // accumulated as a negative number, which has the larger range
-        let limit = if negative then low else -high
-        let mutable value = 0L
-        let mutable ok = text.Length > start
-
-        for i in start .. text.Length - 1 do
-            if ok then
-                let c = text.[i]
-
-                if not (Chars.IsDigit_c c) || value < limit / 10L then
-                    ok <- false
-                else
-                    let digit = int64 (int c - int '0')
-                    value <- value * 10L
-
-                    if value < limit + digit then ok <- false
-                    else value <- value - digit
-
-        if not ok then None else Some(if negative then value else -value)
+    // what a text stands for is the core library's business: `ParseHelpers` accepts what .NET accepts
 
     let parseInt32 (text: string) =
-        match tryInteger text -2147483648L 2147483647L with
-        | Some value -> int value
-        | None -> invalid text
+        if ParseHelpers.isWhole text false 32 then int (ParseHelpers.wholeValue text) else invalid text
 
     let parseInt64 (text: string) =
-        match tryInteger text System.Int64.MinValue System.Int64.MaxValue with
-        | Some value -> value
-        | None -> invalid text
+        if ParseHelpers.isWhole text false 64 then ParseHelpers.wholeValue text else invalid text
+
+    let parseFloat (text: string) =
+        if ParseHelpers.isNumber text then ParseHelpers.numberValue text else invalid text
+
+/// the out parameter of the `TryParse` methods
+module private Parsed =
+    let into (value: 'T ref) (ok: bool) (parsed: unit -> 'T) =
+        value.Value <- if ok then parsed () else Unchecked.defaultof<'T>
+        ok
 
 /// the static methods of the number types
 module Int32s =
     let Parse_s (text: string) = Numbers.parseInt32 text
 
     let TryParse_si (text: string) (value: int ref) =
-        match Numbers.tryInteger (if isNull text then "" else text) -2147483648L 2147483647L with
-        | Some parsed ->
-            value.Value <- int parsed
-            true
-        | None ->
-            value.Value <- 0
-            false
+        Parsed.into value (ParseHelpers.isWhole text false 32) (fun () -> int (ParseHelpers.wholeValue text))
 
 module Int64s =
     let Parse_s (text: string) = Numbers.parseInt64 text
 
     let TryParse_sx (text: string) (value: int64 ref) =
-        match Numbers.tryInteger (if isNull text then "" else text) System.Int64.MinValue System.Int64.MaxValue with
-        | Some parsed ->
-            value.Value <- parsed
-            true
-        | None ->
-            value.Value <- 0L
-            false
+        Parsed.into value (ParseHelpers.isWhole text false 64) (fun () -> ParseHelpers.wholeValue text)
+
+module Doubles =
+    let Parse_s (text: string) = Numbers.parseFloat text
+
+    let TryParse_sx (text: string) (value: float ref) =
+        Parsed.into value (ParseHelpers.isNumber text) (fun () -> ParseHelpers.numberValue text)
+
+    let IsNaN_x (x: float) = x <> x
+    let IsInfinity_x (x: float) = x - x <> 0.0 && x = x
+    let IsPositiveInfinity_x (x: float) = x = System.Double.PositiveInfinity
+    let IsNegativeInfinity_x (x: float) = x = System.Double.NegativeInfinity
+    let IsFinite_x (x: float) = x - x = 0.0

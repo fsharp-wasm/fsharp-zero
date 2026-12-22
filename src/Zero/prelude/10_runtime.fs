@@ -185,7 +185,9 @@ let formatNumber (text: string) (flags: int) (width: int) : string =
     let negative = text.Length > 0 && text.[0] = '-'
     let body = if negative then substring text 1 (text.Length - 1) else text
     let finite = body.Length > 0 && body.[0] >= '0' && body.[0] <= '9'
-    pad (signOf negative flags) body (if finite then flags else flags &&& 1) width
+    // NaN and the infinities take neither zeros nor a `+`
+    let flags = if finite then flags else flags &&& 1
+    pad (signOf negative flags) body flags width
 
 // ── exceptions ───────────────────────────────────────────────────────────────
 

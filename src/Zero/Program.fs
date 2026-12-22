@@ -1,4 +1,5 @@
 /// fsz build <file.fs>... [-o app.wasm] [--wat]
+/// fsz check <file.fs>...      everything the back end cannot compile yet, most frequent first
 /// fsz dump  <file.fs>...      the typed tree the back end sees, one binding after the other
 module internal FSharp.Zero.Wasm.Program
 
@@ -18,7 +19,7 @@ type private Options =
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz dump <file.fs>..."
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...\n       fsz dump <file.fs>..."
     2
 
 let rec private parse (options: Options) (arguments: string list) =
@@ -63,6 +64,26 @@ let private build (options: Options) =
             eprintfn "%s(%d,%d): fsz does not compile yet: %s" range.FileName range.StartLine (range.StartColumn + 1) what
             1
 
+let private check (sources: string list) =
+    match Frontend.check sources with
+    | Error errors ->
+        errors |> List.iter (eprintfn "%O")
+        1
+    | Ok checkedProgram ->
+        let found = ResizeArray<string * range>()
+        let survey range what = found.Add((what, range))
+
+        try
+            Compile.Compiler(checkedProgram.Globals, survey).Program(checkedProgram.Files) |> ignore
+        with error ->
+            found.Add(($"internal: {error.Message}", Range.range0))
+
+        for what, places in found |> Seq.distinct |> Seq.groupBy fst |> Seq.sortByDescending (snd >> Seq.length) do
+            let _, first = Seq.head places
+            printfn "%4d  %s  (%s:%d)" (Seq.length places) what (Path.GetFileName first.FileName) first.StartLine
+
+        if found.Count = 0 then 0 else 1
+
 let private dump (sources: string list) =
     let rec contents definitions =
         match definitions with
@@ -102,5 +123,6 @@ let main argv =
         with
         | Some options -> build options
         | None -> usage ()
+    | "check" :: (_ :: _ as sources) -> check sources
     | "dump" :: (_ :: _ as sources) -> dump sources
     | _ -> usage ()

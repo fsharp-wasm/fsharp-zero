@@ -167,6 +167,7 @@ let private methodModules =
         yield "System.Char", "Chars"
         yield "System.Int32", "Int32s"
         yield "System.Int64", "Int64s"
+        yield "System.Double", "Doubles"
     ]
 
 /// the types of F# and .NET that a type of the library stands for: the library's name, then the other
@@ -179,7 +180,8 @@ let private standsFor =
         yield "SetOf`1", "Microsoft.FSharp.Collections.FSharpSet`1"
     ]
 
-type Compiler(g: TcGlobals) as this =
+/// With `survey`, what cannot be compiled is reported and compilation goes on; the module is then not usable
+type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
     let ir = ModuleBuilder()
 
     /// FSharp.Core's Map and Set and the like are the prelude's own types
@@ -476,7 +478,7 @@ type Compiler(g: TcGlobals) as this =
     /// A function of the runtime library, by name
     member this.Runtime(name: string, types: TType list, arguments: WExpr list) : WExpr =
         let fn =
-            [ "Runtime"; "Float"; "Pretty"; "Sequences"; "Numbers"; "Collections"; "SetOperators" ]
+            [ "Runtime"; "Float"; "Math"; "Pretty"; "Sequences"; "Numbers"; "Collections"; "SetOperators" ]
             |> List.tryPick (fun container ->
                 match library.TryGetValue(struct (container, name)) with
                 | true, fn -> Some fn
@@ -1530,6 +1532,8 @@ type Compiler(g: TcGlobals) as this =
                     | _ -> unsupported m "copyChars"
             )
         | "Wasm", "float64Bits", [ value ] -> WExpr.Unary(WUnaryOp.ReinterpretF64ToI64, value, WType.I64)
+        | "Wasm", "float64OfBits", [ value ] -> WExpr.Unary(WUnaryOp.ReinterpretI64ToF64, value, WType.F64)
+        | "Wasm", "nearest", [ value ] -> WExpr.Unary(WUnaryOp.Nearest, value, WType.F64)
         | "Wasm", "zero", _ ->
             match this.OwnMember(result, "get_Zero") with
             | Some(fn, typeArguments) -> (this.CalleeOf(this.EmptyEnv, fn, typeArguments)).Invoke false []
@@ -1593,6 +1597,12 @@ type Compiler(g: TcGlobals) as this =
             | Shape.Int64 _ ->
                 ir.Bind(a, fun a -> WExpr.If(compare WCompareOp.LtS a (i64 0L), ops.Negate(m, shape 0, a), a, WType.I64))
             | _ -> unsupported m "abs of this type"
+        // the elementary functions of the library, computed in double precision
+        | _, ("sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "sinh" | "cosh" | "tanh" | "exp" | "log" | "log10"), [ a ] ->
+            this.Elementary(m, name.Substring(0, 1).ToUpperInvariant() + name.Substring 1, [ types[0], a ], result)
+        | _, "atan2", [ y; x ] -> this.Elementary(m, "Atan2", [ types[0], y; types[1], x ], result)
+        | _, "op_Exponentiation", [ a; b ] -> this.Elementary(m, "Pow", [ types[0], a; types[1], b ], result)
+        | _, "sign", [ a ] -> this.Sign(m, types[0], a)
         | _, ("sqrt" | "floor" | "ceil" | "truncate" | "round"), [ a ] ->
             match shape 0 with
             | Shape.Float32
@@ -1613,6 +1623,8 @@ type Compiler(g: TcGlobals) as this =
             match shape 0, resultShape () with
             | Shape.String, Shape.Int32(32, true) -> this.Runtime("parseInt32", [ a ])
             | Shape.String, Shape.Int64 true -> this.Runtime("parseInt64", [ a ])
+            | Shape.String, (Shape.Float64 | Shape.Float32 as target) ->
+                ops.Convert(m, target, Shape.Float64, this.Runtime("parseFloat", [ a ]))
             | source, target -> ops.Convert(m, target, source, a)
         | _, "string", [ a ] -> printer.Text(m, types[0], a)
         | "IntrinsicFunctions", ("TypeTestGeneric" | "TypeTestFast"), [ a ] -> this.TypeTest(a, typeArguments.Head, m)
@@ -1853,11 +1865,24 @@ type Compiler(g: TcGlobals) as this =
             let value = ops.Convert(m, Shape.Float64, shape, value)
             let fixed' = this.Runtime("floatToFixed", [ value; i32 (defaultArg hole.Precision 6) ])
             this.Runtime("formatNumber", [ fixed'; flags; width ])
-        | 'g'
-        | 'G' when shape.IsFloat && hole.Precision.IsNone ->
+        | 'e'
+        | 'E' when shape.IsFloat ->
             let value = ops.Convert(m, Shape.Float64, shape, value)
-            let name = if hole.Kind = 'g' then "floatToGeneral" else "floatToString"
-            this.Runtime("formatNumber", [ this.Runtime(name, [ value ]); flags; width ])
+            let upper = if hole.Kind = 'E' then 1 else 0
+
+            let written =
+                this.Runtime("floatToExponent", [ value; i32 (defaultArg hole.Precision 6); i32 upper ])
+
+            this.Runtime("formatNumber", [ written; flags; width ])
+        | 'g'
+        | 'G' when shape.IsFloat ->
+            let value = ops.Convert(m, Shape.Float64, shape, value)
+            let upper = if hole.Kind = 'G' then 1 else 0
+
+            let written =
+                this.Runtime("floatToPrecision", [ value; i32 (defaultArg hole.Precision 6); i32 upper ])
+
+            this.Runtime("formatNumber", [ written; flags; width ])
         | 'P' when hole.Net <> "" ->
             let precision = hole.Net.Substring 1
             let digits = if precision = "" then None else Some(Int32.Parse precision)
@@ -1884,7 +1909,7 @@ type Compiler(g: TcGlobals) as this =
         | 'O'
         | 'P' -> text (printer.Text(m, ty, value))
         | 'A' -> text (printer.Pretty(m, ty, value))
-        | kind -> unsupported m "%%%c for this type" kind
+        | kind -> unsupported m "%%%c for this type: %A" kind shape
 
     // ── expressions ──────────────────────────────────────────────────────────
 
@@ -2039,9 +2064,16 @@ type Compiler(g: TcGlobals) as this =
 
             body env
         else
+            // the address of a value that nothing writes (a struct whose fields are read) is the value
+            let declared =
+                match stripDebugPoints value with
+                | Expr.Op(TOp.LValueOp(LAddrOf _, vref), _, [], _) when isByrefTy g v.Type && not vref.IsMutable ->
+                    destByrefTy g v.Type
+                | _ -> v.Type
+
             let compiled = this.Expr(notTail env, value)
             let name = localName v
-            let ty = this.WType(env, v.Type)
+            let ty = this.WType(env, declared)
             let env = { env with Names = env.Names.Add(v.Stamp, (name, ty)) }
 
             if v.IsMutable then
@@ -2746,6 +2778,17 @@ type Compiler(g: TcGlobals) as this =
         | "System.String", "get_Length", [ text ] -> WExpr.ArrayLen text
         | "System.Collections.Generic.KeyValuePair`2", ("get_Key" | "get_Value"), [ pair ] ->
             WExpr.StructGet(pair, (if method.Name = "get_Key" then 0 else 1), layout.WType result)
+        | "System.Math",
+          ("Sin" | "Cos" | "Tan" | "Asin" | "Acos" | "Atan" | "Atan2" | "Sinh" | "Cosh" | "Tanh" | "Exp" | "Log10" | "Log2" | "Pow"),
+          _ -> this.Elementary(m, method.Name, List.zip types values, result)
+        | "System.Math", "Log", [ x ] -> this.Runtime("Log", [ x ])
+        | "System.Math", "Log", [ x; b ] -> this.Runtime("LogBase", [ x; b ])
+        | "System.Math", "Round", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Nearest, x, WType.F64)
+        | "System.Math", "Round", [ x; digits ] when exprWType x = WType.F64 && exprWType digits = WType.I32 ->
+            this.Runtime("RoundDigits", [ x; digits ])
+        | "System.Math", "Sign", [ x ] -> this.Sign(m, types[0], x)
+        | "System.Math", ("Abs" | "Min" | "Max"), _ ->
+            this.Primitive(env, "Operators", method.Name.ToLowerInvariant(), [], types, result, values, m)
         | "System.Math", "Sqrt", [ x ] -> WExpr.Unary(WUnaryOp.Sqrt, x, WType.F64)
         | "System.Math", "Floor", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Floor, x, WType.F64)
         | "System.Math", "Ceiling", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Ceil, x, WType.F64)
@@ -2780,6 +2823,30 @@ type Compiler(g: TcGlobals) as this =
         let strings = layout.ArrayTypeOf stringType
         let parts = [ message; ir.Literal " (Parameter '"; parameter; ir.Literal "')" ]
         this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ])
+
+    /// a function of the library's mathematics, on the arguments as doubles
+    member private this.Elementary(m: range, name: string, arguments: (TType * WExpr) list, result: TType) : WExpr =
+        let doubles =
+            [
+                for ty, value in arguments -> ops.Convert(m, Shape.Float64, layout.Shape ty, value)
+            ]
+
+        ops.Convert(m, layout.Shape result, Shape.Float64, this.Runtime(name, doubles))
+
+    /// -1, 0 or 1
+    member private this.Sign(m: range, ty: TType, value: WExpr) : WExpr =
+        match layout.Shape ty with
+        | Shape.Float32
+        | Shape.Float64 as shape -> this.Runtime("Sign", [ ops.Convert(m, Shape.Float64, shape, value) ])
+        | shape ->
+            ir.Bind(
+                value,
+                fun value ->
+                    let zero = if shape.WFloat = WType.I64 || exprWType value = WType.I64 then i64 0L else i32 0
+                    let positive = ops.Relation(m, "op_GreaterThan", ty, value, zero)
+                    let negative = ops.Relation(m, "op_LessThan", ty, value, zero)
+                    binary WBinaryOp.Sub WType.I32 positive negative
+            )
 
     // ── the program ──────────────────────────────────────────────────────────
 
@@ -2848,16 +2915,30 @@ type Compiler(g: TcGlobals) as this =
                     let name = this.ValueGlobal(v, layout.WType(tyOfExpr g body))
                     WExpr.GlobalSet(name, value))
 
+    member private _.Attempt(work: unit -> 'T, instead: 'T) : 'T =
+        match survey with
+        | None -> work ()
+        | Some report ->
+            try
+                work ()
+            with
+            | Unsupported(what, range) as error ->
+                report range what
+                instead
+            | error ->
+                report noRange $"internal: {error.GetType().Name}: {error.Message}"
+                instead
+
     member private this.Drain() =
         while pending.Count > 0 do
-            pending.Dequeue () ()
+            this.Attempt(pending.Dequeue(), ())
 
     /// The files of the library first, then those of the program, in compilation order
     member this.Program(files: (CheckedImplFile * bool) list) : WModule =
         for CheckedImplFile(contents = contents), isLibrary in files do
             this.Declare(contents, isLibrary)
 
-        let initialised = [ for make in initialisers -> make () ]
+        let initialised = [ for make in initialisers -> this.Attempt(make, WExpr.Nop) ]
 
         let exitCode = WExpr.LocalGet("exitCode", WType.I32)
 
@@ -2868,7 +2949,7 @@ type Compiler(g: TcGlobals) as this =
                 let callee = this.CalleeOf(this.EmptyEnv, fn, [])
                 let strings = layout.ArrayTypeOf stringType
                 let argv = WExpr.ArrayNewFixed(strings, [], WType.Ref(strings, true))
-                [ WExpr.Assign("exitCode", callee.Invoke false [ argv ]) ]
+                [ this.Attempt((fun () -> WExpr.Assign("exitCode", callee.Invoke false [ argv ])), WExpr.Nop) ]
 
         let handler =
             let exnType = WType.Ref(layout.ExceptionType, true)

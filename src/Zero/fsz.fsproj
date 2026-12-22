@@ -43,6 +43,12 @@
 
     <!-- the base library of compiled programs: F# source, compiled together with every program -->
     <None Include="prelude/*.fs" CopyToOutputDirectory="PreserveNewest" LinkBase="prelude" />
+    <!-- what our own core library already has is compiled from there -->
+    <None
+      Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Math/ParseHelpers.fs"
+      CopyToOutputDirectory="PreserveNewest"
+      Link="prelude/13_parse.fs"
+    />
   </ItemGroup>
 
   <ItemGroup>

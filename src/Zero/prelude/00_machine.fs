@@ -19,6 +19,9 @@ let asChars (text: string) : char[] = instruction ()
 let copyChars (source: char[]) (sourceIndex: int) (target: char[]) (targetIndex: int) (count: int) : unit = instruction ()
 
 let float64Bits (value: float) : int64 = instruction ()
+let float64OfBits (bits: int64) : float = instruction ()
+/// to the nearest integer, halves to even
+let nearest (value: float) : float = instruction ()
 
 /// the zero of a number type
 let zero<'T> () : 'T = instruction ()

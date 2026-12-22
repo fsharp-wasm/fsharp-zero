@@ -258,18 +258,111 @@ let private shortestText (x: float) (single: bool) : string =
 let floatToString (x: float) : string = shortestText x false
 let singleToString (x: float) : string = shortestText x true
 
-/// `%g`: the shortest text, with .NET's lower case exponent
-let floatToGeneral (x: float) : string =
-    let text = floatToString x
-    let mutable at = text.Length - 1
+/// the first `count` digits of x, rounded half to even on the exact expansion
+let private rounded (hi: int) (lo: int) (count: int) : Digits =
+    let digits = Array.zeroCreate<int> count
+    let mutable exponent = 0
 
-    while at >= 0 && text.[at] <> 'E' do
-        at <- at - 1
+    if (hi &&& 2147483647) <> 0 || lo <> 0 then
+        let d = exact (hi &&& 2147483647) lo
+        let n = d.Digits.Length
+        exponent <- d.Exponent
 
-    if at < 0 then
-        text
+        for i in 0 .. count - 1 do
+            digits.[i] <- if i < n then d.Digits.[i] else 0
+
+        let mutable roundUp = false
+
+        if count < n then
+            let next = d.Digits.[count]
+            let mutable rest = false
+
+            for j in count + 1 .. n - 1 do
+                if d.Digits.[j] <> 0 then rest <- true
+
+            roundUp <- next > 5 || (next = 5 && (rest || digits.[count - 1] % 2 = 1))
+
+        let mutable i = count - 1
+
+        while roundUp && i >= 0 do
+            if digits.[i] = 9 then
+                digits.[i] <- 0
+                i <- i - 1
+            else
+                digits.[i] <- digits.[i] + 1
+                roundUp <- false
+
+        if roundUp then
+            digits.[0] <- 1
+            exponent <- exponent + 1
+
+    { Exponent = exponent; Digits = digits }
+
+/// `e+005`: the marker, the sign and at least `width` digits
+let private exponentText (marker: string) (exponent: int) (width: int) : string =
+    let size = if exponent < 0 then -exponent else exponent
+
+    Runtime.concatAll
+        [|
+            marker
+            (if exponent < 0 then "-" else "+")
+            Runtime.formatDigits (int64 size) width
+        |]
+
+/// `%.Ne`: one digit, `precision` more after the point, and an exponent of at least three digits
+let floatToExponent (x: float) (precision: int) (upper: bool) : string =
+    let bits = Wasm.float64Bits x
+    let hi = int (bits >>> 32)
+    let lo = int bits
+
+    if ((hi >>> 20) &&& 2047) = 2047 then
+        special hi lo
     else
-        Runtime.concatAll [| Runtime.substring text 0 at; "e"; Runtime.substring text (at + 1) (text.Length - at - 1) |]
+        let d = rounded hi lo (precision + 1)
+
+        Runtime.concatAll
+            [|
+                (if hi < 0 then "-" else "")
+                text d.Digits 0 1
+                (if precision > 0 then "." else "")
+                text d.Digits 1 precision
+                exponentText (if upper then "E" else "e") d.Exponent 3
+            |]
+
+/// `%.Ng`: N significant digits without trailing zeros, with an exponent below 1e-5 and from 10^N on
+let floatToPrecision (x: float) (precision: int) (upper: bool) : string =
+    let bits = Wasm.float64Bits x
+    let hi = int (bits >>> 32)
+    let lo = int bits
+
+    if ((hi >>> 20) &&& 2047) = 2047 then
+        special hi lo
+    else
+        let d = rounded hi lo (if precision < 1 then 17 else precision)
+        let e = d.Exponent
+        let mutable n = d.Digits.Length
+
+        while n > 1 && d.Digits.[n - 1] = 0 do
+            n <- n - 1
+
+        let sign = if hi < 0 then "-" else ""
+
+        if e > -5 && e < d.Digits.Length then
+            if e < 0 then
+                Runtime.concatAll [| sign; "0."; Runtime.repeat '0' (-e - 1); text d.Digits 0 n |]
+            elif n <= e + 1 then
+                Runtime.concatAll [| sign; text d.Digits 0 (e + 1) |]
+            else
+                Runtime.concatAll [| sign; text d.Digits 0 (e + 1); "."; text d.Digits (e + 1) (n - e - 1) |]
+        else
+            Runtime.concatAll
+                [|
+                    sign
+                    text d.Digits 0 1
+                    (if n > 1 then "." else "")
+                    text d.Digits 1 (n - 1)
+                    exponentText (if upper then "E" else "e") e 2
+                |]
 
 /// `%.Nf`: exactly `precision` digits after the point, the exact expansion rounded half to even
 let floatToFixed (x: float) (precision: int) : string =

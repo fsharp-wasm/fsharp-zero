@@ -97,6 +97,11 @@ type Operators
             | "op_Subtraction" -> binary WBinaryOp.Sub ty a b
             | "op_Multiply" -> binary WBinaryOp.Mul ty a b
             | "op_Division" -> binary WBinaryOp.DivS ty a b
+            | "op_Modulus" when ty = WType.F64 -> runtime "Fmod" [ a; b ]
+            | "op_Modulus" ->
+                // exact in double precision, so exact after rounding back
+                let promote e = WExpr.Unary(WUnaryOp.PromoteF32, e, WType.F64)
+                WExpr.Unary(WUnaryOp.DemoteF64, runtime "Fmod" [ promote a; promote b ], WType.F32)
             | _ -> unsupported m "%s on floating point numbers" operator
         | Shape.String when operator = "op_Addition" -> runtime "concat" [ a; b ]
         | _ -> unsupported m "%s on this type" operator
@@ -190,8 +195,28 @@ type Operators
         | Shape.Int64 _, Shape.Int32(_, true) -> unary WUnaryOp.ExtendI32S WType.I64 e
         | Shape.Int64 _, Shape.Int32(_, false) -> widened e
         | Shape.Int64 _, Shape.Int64 _ -> e
-        | Shape.Int64 _, Shape.Float64 -> unary WUnaryOp.TruncSatF64S WType.I64 e
-        | Shape.Int64 _, Shape.Float32 -> unary WUnaryOp.TruncSatF32S WType.I64 e
+        | Shape.Int64 signed, (Shape.Float32 | Shape.Float64) ->
+            let value = if source.WFloat = WType.F32 then unary WUnaryOp.PromoteF32 WType.F64 e else e
+            let truncated v = unary WUnaryOp.TruncSatF64S WType.I64 v
+
+            if signed then
+                truncated value
+            else
+                // from 2^63 on the signed instruction saturates: truncate what is above it and set the top bit
+                let half = WExpr.Const(WConst.F64 9223372036854775808.0)
+
+                ir.Bind(
+                    value,
+                    fun value ->
+                        let upper =
+                            binary
+                                WBinaryOp.Or
+                                WType.I64
+                                (truncated (binary WBinaryOp.Sub WType.F64 value half))
+                                (i64 System.Int64.MinValue)
+
+                        WExpr.If(compare WCompareOp.LtS value half, truncated value, upper, WType.I64)
+                )
         | (Shape.Float32 | Shape.Float64), _ ->
             let ty = target.WFloat
 
@@ -199,6 +224,27 @@ type Operators
             | Shape.Int32(32, false) -> unary WUnaryOp.ConvertI64S ty (widened e)
             | Shape.Int32 _ -> unary WUnaryOp.ConvertI32S ty e
             | Shape.Int64 true -> unary WUnaryOp.ConvertI64S ty e
+            // no unsigned instruction: above 2^63 convert half, the lost bit kept so that the rounding is right
+            | Shape.Int64 false ->
+                ir.Bind(
+                    e,
+                    fun e ->
+                        let halved =
+                            binary
+                                WBinaryOp.Or
+                                WType.I64
+                                (binary WBinaryOp.ShrU WType.I64 e (i64 1L))
+                                (binary WBinaryOp.And WType.I64 e (i64 1L))
+
+                        let half = unary WUnaryOp.ConvertI64S ty halved
+
+                        WExpr.If(
+                            compare WCompareOp.LtS e (i64 0L),
+                            binary WBinaryOp.Add ty half half,
+                            unary WUnaryOp.ConvertI64S ty e,
+                            ty
+                        )
+                )
             | Shape.Float32 when ty = WType.F64 -> unary WUnaryOp.PromoteF32 ty e
             | Shape.Float64 when ty = WType.F32 -> unary WUnaryOp.DemoteF64 ty e
             | Shape.Float32
