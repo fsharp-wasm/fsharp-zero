@@ -69,6 +69,8 @@ let private primitives =
         "System.Collections.Generic.KeyNotFoundException", Shape.Exception
         "System.DivideByZeroException", Shape.Exception
         "System.InvalidCastException", Shape.Exception
+        "System.ArgumentOutOfRangeException", Shape.Exception
+        "System.NotSupportedException", Shape.Exception
         "System.StringSplitOptions", Shape.Int32(32, true)
         "System.Object", Shape.Opaque
         "Microsoft.FSharp.Core.Unit", Shape.Int32(0, false)
@@ -137,11 +139,29 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | TType_app(tcref, [ _ ], _) -> fullName tcref = "System.Collections.Generic.IEnumerable`1"
         | _ -> false
 
+    /// the F# function type of a delegate of .NET
+    member _.DelegateTy(ty: TType) : TType option =
+        match stripTyEqns g ty with
+        | TType_app(tcref, args, _) when not args.IsEmpty ->
+            let curried domains range =
+                Some(List.foldBack (mkFunTy g) (if List.isEmpty domains then [ g.unit_ty ] else domains) range)
+
+            match fullName tcref with
+            | "System.Comparison`1" -> curried [ args.Head; args.Head ] g.int32_ty
+            | "System.Predicate`1" -> curried args g.bool_ty
+            | "System.Converter`2" -> curried [ args.Head ] args.Tail.Head
+            | name when name.StartsWith "System.Func`" -> curried (List.take (args.Length - 1) args) (List.last args)
+            | name when name.StartsWith "System.Action`" -> curried args g.unit_ty
+            | _ -> None
+        | _ -> None
+
     member this.Shape(ty: TType) : Shape =
         match stripTyEqnsAndMeasureEqns g ty with
         | TType_tuple(_, elements) -> Shape.Tuple elements
         | TType_fun(domain, codomain, _) -> Shape.Function(domain, codomain)
         | ty when isArray1DTy g ty -> Shape.Array(destArrayTy g ty)
+        // a delegate is the function it stands for
+        | ty when (this.DelegateTy ty).IsSome -> this.Shape((this.DelegateTy ty).Value)
         | TType_app(tcref, args, _) ->
             let tcref =
                 match redirect tcref with

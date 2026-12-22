@@ -193,9 +193,21 @@ let private exceptionName (kind: int) =
     | 4 -> "System.ArgumentNullException"
     | 5 -> "System.DivideByZeroException"
     | 6 -> "System.InvalidCastException"
+    | 7 -> "System.ArgumentOutOfRangeException"
+    | 8 -> "System.NotSupportedException"
     | _ -> "System.Exception"
 
 /// what .NET prints for an exception nobody caught, and its exit code on Unix
 let unhandled (kind: int) (message: string) : unit =
     writeLine 2 (concatAll [| "Unhandled exception. "; exceptionName kind; ": "; message |])
     Wasm.abort ()
+
+/// FNV-1a over the characters; .NET's string hash differs from run to run, so no program depends on the number
+let hashString (text: string) : int =
+    let mutable h = -2128831035
+
+    if not (isNull text) then
+        for i in 0 .. text.Length - 1 do
+            h <- (h ^^^ int text.[i]) * 16777619
+
+    h

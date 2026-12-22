@@ -310,3 +310,28 @@ module Numbers =
         match tryInteger text System.Int64.MinValue System.Int64.MaxValue with
         | Some value -> value
         | None -> invalid text
+
+/// the static methods of the number types
+module Int32s =
+    let Parse_s (text: string) = Numbers.parseInt32 text
+
+    let TryParse_si (text: string) (value: int ref) =
+        match Numbers.tryInteger (if isNull text then "" else text) -2147483648L 2147483647L with
+        | Some parsed ->
+            value.Value <- int parsed
+            true
+        | None ->
+            value.Value <- 0
+            false
+
+module Int64s =
+    let Parse_s (text: string) = Numbers.parseInt64 text
+
+    let TryParse_sx (text: string) (value: int64 ref) =
+        match Numbers.tryInteger (if isNull text then "" else text) System.Int64.MinValue System.Int64.MaxValue with
+        | Some parsed ->
+            value.Value <- parsed
+            true
+        | None ->
+            value.Value <- 0L
+            false

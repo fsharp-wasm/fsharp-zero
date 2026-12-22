@@ -22,6 +22,8 @@ type Host =
         Override: TType -> WExpr -> WExpr option
         /// `%A` of an `obj`
         Pretty: WExpr -> WExpr
+        /// the entries of a mutable collection of .NET, as a list
+        Items: TType -> WExpr -> (TType * WExpr) option
     }
 
 type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, host: Host) =
@@ -91,6 +93,12 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
 
     /// `%A`
     member this.Pretty(m: range, ty: TType, value: WExpr) : WExpr =
+        match host.Items ty value with
+        | Some(items, entries) ->
+            let element = destListTy g items
+            host.Call "bracketed" [ element ] [ ir.Literal "seq ["; this.Each(m, element); entries ]
+        | None ->
+
         match layout.Shape ty with
         | Shape.Record(_, [ element ]) when layout.IsSeq ty ->
             host.Call "seqLayout" [ element ] [ this.Each(m, element); value ]

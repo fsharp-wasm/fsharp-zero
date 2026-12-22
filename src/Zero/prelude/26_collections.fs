@@ -236,6 +236,3 @@ module FSharpSet =
 module SetOperators =
     let op_Addition (first: SetOf<'T>) (second: SetOf<'T>) = SetModule.union first second
     let op_Subtraction (first: SetOf<'T>) (second: SetOf<'T>) = SetModule.difference first second
-
-module ExtraTopLevelOperators =
-    let set (items: Sequence<'T>) = SetModule.ofSeq items

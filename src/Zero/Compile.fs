@@ -145,6 +145,40 @@ let private reflectionName (tcref: TyconRef) =
 let private printers =
     HashSet [ "printf"; "printfn"; "eprintf"; "eprintfn"; "sprintf"; "failwithf" ]
 
+/// .NET types the library implements: the library's type that stands for each, and the module of its methods
+let private libraryTypes =
+    [
+        "System.Collections.Generic.List`1", "ResizeArray`1", "ResizeArrays"
+        "System.Collections.Generic.Dictionary`2", "Dictionary`2", "Dictionaries"
+        // `dict` and the interfaces code declares its parameters with
+        "System.Collections.Generic.IDictionary`2", "Dictionary`2", "Dictionaries"
+        "System.Collections.Generic.IReadOnlyDictionary`2", "Dictionary`2", "Dictionaries"
+        "System.Collections.Generic.HashSet`1", "HashSet`1", "HashSets"
+        "System.Collections.Generic.Queue`1", "Queue`1", "Queues"
+        "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
+        "System.Text.StringBuilder", "StringBuilder", "StringBuilders"
+        "System.Lazy`1", "Deferred`1", "Deferreds"
+    ]
+
+let private methodModules =
+    dict [
+        for name, _, methods in libraryTypes -> name, methods
+        yield "System.String", "Strings"
+        yield "System.Char", "Chars"
+        yield "System.Int32", "Int32s"
+        yield "System.Int64", "Int64s"
+    ]
+
+/// the types of F# and .NET that a type of the library stands for: the library's name, then the other
+let private standsFor =
+    [
+        for name, own, _ in libraryTypes -> own, name
+        yield "Sequence`1", "System.Collections.Generic.IEnumerable`1"
+        yield "KeyValue`2", "System.Collections.Generic.KeyValuePair`2"
+        yield "MapOf`2", "Microsoft.FSharp.Collections.FSharpMap`2"
+        yield "SetOf`1", "Microsoft.FSharp.Collections.FSharpSet`1"
+    ]
+
 type Compiler(g: TcGlobals) as this =
     let ir = ModuleBuilder()
 
@@ -179,8 +213,14 @@ type Compiler(g: TcGlobals) as this =
                 Call = fun name types args -> this.Runtime(name, types, args)
                 Closure = fun argument result body -> this.Closure(argument, result, [], fun _ x -> body x)
                 ToString = fun value -> this.ToString(value, false)
-                Override = fun ty value -> this.Override(ty, "ToString") |> Option.map (fun call -> call value unitValue)
+                Override =
+                    fun ty value ->
+                        match this.DotNetClass ty with
+                        | Some(methods, _) when this.HasLibrary(methods, "ToString_") ->
+                            Some(this.Library(methods, "ToString_", [], [ value ]))
+                        | _ -> this.Override(ty, "ToString") |> Option.map (fun call -> call value unitValue)
                 Pretty = fun value -> this.PrettyObject value
+                Items = fun ty value -> (if (this.Mutable ty).IsSome then this.Entries ty else None) |> Option.map (fun (items, convert) -> items, convert value)
             }
         )
 
@@ -436,7 +476,7 @@ type Compiler(g: TcGlobals) as this =
     /// A function of the runtime library, by name
     member this.Runtime(name: string, types: TType list, arguments: WExpr list) : WExpr =
         let fn =
-            [ "Runtime"; "Float"; "Pretty"; "Sequences"; "Strings"; "Chars"; "Numbers"; "Collections"; "SetOperators" ]
+            [ "Runtime"; "Float"; "Pretty"; "Sequences"; "Numbers"; "Collections"; "SetOperators" ]
             |> List.tryPick (fun container ->
                 match library.TryGetValue(struct (container, name)) with
                 | true, fn -> Some fn
@@ -456,6 +496,12 @@ type Compiler(g: TcGlobals) as this =
             Caught = None
             Self = None
         }
+
+    /// writes a mutable local or module value
+    member private this.Store(env: Env, vref: ValRef, value: WExpr) : WExpr =
+        match env.Names.TryFind vref.Deref.Stamp with
+        | Some(name, _) -> WExpr.Assign(name, value)
+        | None -> WExpr.GlobalSet(this.ValueGlobal(vref.Deref, layout.WType vref.Deref.Type), value)
 
     member private _.Local(env: Env, v: Val) : WExpr =
         match env.Names.TryFind v.Stamp with
@@ -623,6 +669,15 @@ type Compiler(g: TcGlobals) as this =
     /// equality or order a type defines itself, or that only the value knows (`obj`)
     member private this.Custom(ty: TType, name: string) : (WExpr -> WExpr -> WExpr) option =
         match layout.Shape ty with
+        | _ when name = "Equals" && (this.DotNetClass ty).IsSome ->
+            Some(fun a b -> compare WCompareOp.RefEq a b)
+        | Shape.Object _ when name = "GetHashCode" ->
+            Some(fun a _ ->
+                WExpr.If(WExpr.RefIsNull a, i32 0, objects.Dispatch(this.HashSlot, a, [ unitValue ], false), WType.I32))
+        | Shape.Opaque when name = "GetHashCode" ->
+            Some(fun a _ ->
+                WExpr.If(WExpr.RefIsNull a, i32 0, objects.Dispatch(this.HashSlot, a, [ unitValue ], false), WType.I32))
+        | Shape.Object _
         | Shape.Opaque when name = "Equals" ->
             Some(fun a b ->
                 ir.Bind(
@@ -634,6 +689,7 @@ type Compiler(g: TcGlobals) as this =
                                 WExpr.If(
                                     WExpr.RefIsNull a,
                                     WExpr.RefIsNull b,
+                                    // the slot takes any `obj`
                                     objects.Dispatch(this.EqualsSlot, a, [ b ], false),
                                     WType.I32
                                 )
@@ -653,6 +709,9 @@ type Compiler(g: TcGlobals) as this =
 
     member private this.EqualsSlot =
         this.ObjectSlot(layout.Key g.obj_ty_ambivalent, "Equals", [ WType.AnyRef ], WType.I32)
+
+    member private this.HashSlot =
+        this.ObjectSlot(layout.Key g.obj_ty_ambivalent, "GetHashCode", [ WType.I32 ], WType.I32)
 
     /// not a method of .NET: what `%A` shows of a value whose type only the value knows
     member private this.PrettySlot = this.ObjectSlot("%A", "Pretty", [], stringType)
@@ -687,6 +746,7 @@ type Compiler(g: TcGlobals) as this =
             let universal (slot: Slot) : Implementation option =
                 match slot.Owner = this.ToStringSlot.Owner, slot.Name with
                 | true, "ToString" -> Some(fun self _ -> printer.Text(noRange, ty, unbox self))
+                | true, "GetHashCode" -> Some(fun self _ -> ops.Hash(noRange, ty, unbox self))
                 | true, "Equals" ->
                     Some(fun self arguments ->
                         let other = arguments.Head
@@ -948,6 +1008,8 @@ type Compiler(g: TcGlobals) as this =
         | true, "Equals" ->
             let root = WType.Ref(layout.ObjectType, true)
             Some(fun self arguments -> compare WCompareOp.RefEq self (WExpr.Cast(arguments.Head, root)))
+        // objects have no identity to hash: one value for all, unless the type says otherwise
+        | true, "GetHashCode" -> Some(fun _ _ -> i32 0)
         | _ when slot.Owner = "%A" -> Some(fun self _ -> this.ToString(self, false))
         | _ -> None
 
@@ -1200,34 +1262,121 @@ type Compiler(g: TcGlobals) as this =
 
     // ── .NET methods ─────────────────────────────────────────────────────────
 
-    /// `Name_signature`: the instance, if any, is not part of the signature
-    member private _.MethodName(name: string, types: TType list, method: ILMethodRef) : string =
-        let parameters =
-            if method.CallingConv.IsInstance && name <> ".ctor" then types.Tail else types
+    /// the library's module of methods for the type of the receiver, or for the declaring type of a static method
+    member private _.MethodModule(method: ILMethodRef, types: TType list) : string option =
+        let ofName (name: string) =
+            match methodModules.TryGetValue name with
+            | true, methods -> Some methods
+            | _ -> None
 
-        let code (ty: TType) =
-            if typeEquiv g ty g.char_ty then "c"
-            elif isStringTy g ty then "s"
-            elif isArray1DTy g ty && typeEquiv g (destArrayTy g ty) g.char_ty then "a"
-            elif isArray1DTy g ty && isStringTy g (destArrayTy g ty) then "S"
-            elif layout.IsSeq ty then "q"
-            else
-                match layout.Shape ty with
-                | Shape.Int32 _ -> "i"
+        let receiver =
+            match types with
+            | self :: _ when method.CallingConv.IsInstance && method.Name <> ".ctor" ->
+                match stripTyEqns g self with
+                | TType_app(tcref, _, _) ->
+                    let name = fullName tcref
+
+                    libraryTypes
+                    |> List.tryPick (fun (dotnet, own, methods) ->
+                        if name = dotnet || name = "FSharp.Zero.Prelude." + own then Some methods else None)
+                | _ -> None
+            | _ -> None
+
+        let prefix = (if method.Name = ".ctor" then "New" else method.Name) + "_"
+
+        receiver
+        |> Option.orElseWith (fun () -> ofName method.DeclaringTypeRef.FullName)
+        |> Option.filter (fun methods ->
+            library.Keys
+            |> Seq.exists (fun (struct (container, name)) ->
+                container = methods && name.StartsWith(prefix, StringComparison.Ordinal)))
+
+    /// A .NET method as the library's function `Name_signature`; the signature is .NET's declared one, so that the
+    /// overload is the one the front end chose, and a function of the element type stands for any other
+    member private this.LibraryMethod
+        (methods: string, method: ILMethodRef, types: TType list, result: TType, values: WExpr list, m: range)
+        : WExpr =
+        let rec code (ty: ILType) =
+            match ty with
+            | ILType.Byref element -> code element
+            | ILType.TypeVar _ -> "x"
+            | ILType.Array(_, element) ->
+                match code element with
+                | "c" -> "a"
+                | "s" -> "S"
+                | _ -> "x"
+            | _ ->
+                match ty.TypeRef.FullName with
+                | "System.Char" -> "c"
+                | "System.String" -> "s"
+                | "System.Int32"
+                | "System.StringSplitOptions" -> "i"
+                | "System.Collections.Generic.IEnumerable`1" -> "q"
+                | "System.Comparison`1"
+                | "System.Predicate`1"
+                | "System.Converter`2" -> "f"
+                | name when name.StartsWith "System.Action`" || name.StartsWith "System.Func`" -> "f"
                 | _ -> "x"
 
-        let name = if name = ".ctor" then "New" else name
-        $"{name}_{parameters |> List.map code |> String.concat String.Empty}"
+        let name = if method.Name = ".ctor" then "New" else method.Name
+        let codes = method.ArgTypes |> List.map code
+        let exact = $"""{name}_{String.concat "" codes}"""
+        let general = $"""{name}_{String.replicate codes.Length "x"}"""
 
-    member private _.MethodContainer(owner: string) =
-        if owner = "System.Char" then "Chars" else "Strings"
+        let fn =
+            [ exact; general ]
+            |> List.tryPick (fun name ->
+                match library.TryGetValue(struct (methods, name)) with
+                | true, fn -> Some fn
+                | _ -> None)
+            |> Option.defaultWith (fun () ->
+                unsupported m "the .NET method %s.%s (%s)" method.DeclaringTypeRef.FullName method.Name exact)
 
-    member private this.HasMethod(owner: string, name: string, types: TType list) =
-        ignore types
-        let prefix = (if name = ".ctor" then "New" else name) + "_"
-        let container = this.MethodContainer owner
+        // the type arguments follow from the arguments and, for a constructor, from the result
+        let found = Dictionary<Stamp, TType>()
+        let parameters = List.concat fn.Groups
 
-        library.Keys |> Seq.exists (fun (struct (c, n)) -> c = container && n.StartsWith(prefix, StringComparison.Ordinal))
+        if parameters.Length = types.Length then
+            for parameter, actual in List.zip parameters types do
+                this.Match(parameter.Type, actual, found)
+
+        this.Match(tyOfExpr g fn.Body, result, found)
+
+        let typeArguments =
+            [
+                for typar in fn.Typars ->
+                    match found.TryGetValue typar.Stamp with
+                    | true, ty -> ty
+                    | _ -> g.obj_ty_ambivalent
+            ]
+
+        let callee = this.CalleeOf(this.EmptyEnv, fn, typeArguments)
+
+        // constructors and methods without parameters take a unit here
+        let values =
+            if values.IsEmpty then
+                [ unitValue ]
+            else
+                let formal = List.concat callee.Groups
+
+                if formal.Length = values.Length then
+                    List.map3 (fun value actual formal -> this.Adapt(value, actual, formal)) values types formal
+                else
+                    values
+
+        let values =
+            if callee.Groups.Length = values.Length + 1 then values @ [ unitValue ] else values
+
+        callee.Invoke false values
+
+    member private _.HasLibrary(container: string, name: string) =
+        library.ContainsKey(struct (container, name))
+
+    /// A function of one module of the library
+    member private this.Library(container: string, name: string, types: TType list, values: WExpr list) : WExpr =
+        match library.TryGetValue(struct (container, name)) with
+        | true, fn -> (this.CalleeOf(this.EmptyEnv, fn, types)).Invoke false values
+        | _ -> unsupported noRange "the runtime library has no function %s.%s" container name
 
     // ── sequences ────────────────────────────────────────────────────────────
 
@@ -1238,7 +1387,7 @@ type Compiler(g: TcGlobals) as this =
            | TType_app(tcref, _, _), (true, own) -> fullName tcref = fullName own
            | _ -> false
 
-    /// Map and Set are trees; comparing and enumerating them goes through their entries as a list
+    /// Map and Set are trees; comparing them goes through their entries as a list
     member private this.Collection(ty: TType) : (TType * (WExpr -> WExpr)) option =
         match stripTyEqns g ty with
         | TType_app(tcref, args, _) ->
@@ -1247,13 +1396,39 @@ type Compiler(g: TcGlobals) as this =
 
             match fullName tcref with
             | "Microsoft.FSharp.Collections.FSharpMap`2"
-            | "FSharp.Zero.Prelude.MapOf`2" ->
-                let pair = redirected["System.Collections.Generic.KeyValuePair`2"]
-                view (TType_app(pair, args, g.knownWithoutNull)) "mapEntries"
+            | "FSharp.Zero.Prelude.MapOf`2" -> view (this.PairType args) "mapEntries"
             | "Microsoft.FSharp.Collections.FSharpSet`1"
             | "FSharp.Zero.Prelude.SetOf`1" -> view args.Head "setItems"
             | _ -> None
         | _ -> None
+
+    member private _.PairType(args: TType list) =
+        TType_app(redirected["System.Collections.Generic.KeyValuePair`2"], args, g.knownWithoutNull)
+
+    /// a class of .NET that the library implements: its module of methods and its type arguments
+    member private _.DotNetClass(ty: TType) : (string * TType list) option =
+        match stripTyEqns g ty with
+        | TType_app(tcref, args, _) ->
+            let name = fullName tcref
+
+            libraryTypes
+            |> List.tryPick (fun (dotnet, own, methods) ->
+                if name = dotnet || name = "FSharp.Zero.Prelude." + own then Some(methods, args) else None)
+        | _ -> None
+
+    member private this.Mutable(ty: TType) : (string * TType list) option =
+        this.DotNetClass ty
+        |> Option.filter (fun (methods, args) -> not args.IsEmpty && methods <> "Deferreds")
+
+    /// what `for … in` walks, and what a sequence of a collection yields
+    member private this.Entries(ty: TType) : (TType * (WExpr -> WExpr)) option =
+        match this.Mutable ty with
+        | Some(methods, args) ->
+            let element =
+                if methods = "Dictionaries" then this.PairType args else args.Head
+
+            Some(mkListTy g element, fun value -> this.Library(methods, "items", args, [ value ]))
+        | None -> this.Collection ty
 
     /// F# passes a list, an array or a string where a sequence is expected, often without saying so in the tree
     member private this.Adapt(value: WExpr, actual: TType, formal: TType) : WExpr =
@@ -1269,17 +1444,19 @@ type Compiler(g: TcGlobals) as this =
             value
         else
             let value, actual =
-                match this.Collection actual with
+                match this.Entries actual with
                 | Some(items, convert) -> convert value, items
                 | None -> value, actual
 
-            let from, element =
-                if isListTy g actual then "ofList", destListTy g actual
-                elif isArray1DTy g actual then "ofArray", destArrayTy g actual
-                else "ofString", g.char_ty
-
-            let types = if from = "ofString" then [] else [ element ]
-            this.Runtime(from, types, [ value ])
+            if isListTy g actual then
+                this.Runtime("ofList", [ destListTy g actual ], [ value ])
+            elif isArray1DTy g actual then
+                this.Runtime("ofArray", [ destArrayTy g actual ], [ value ])
+            elif isStringTy g actual then
+                this.Runtime("ofString", [ value ])
+            else
+                // a sequence under another name, as `Keys` of a dictionary
+                value
 
     // ── FSharp.Core ──────────────────────────────────────────────────────────
 
@@ -1457,6 +1634,7 @@ type Compiler(g: TcGlobals) as this =
         | _, "fst", [ a ] -> WExpr.StructGet(a, 0, resultType ())
         | _, "snd", [ a ] -> WExpr.StructGet(a, 1, resultType ())
         | _, "box", [ a ] -> this.Box(types[0], a)
+        | _, "hash", [ a ] -> ops.Hash(m, types[0], a)
         | _, ("UnboxGeneric" | "UnboxFast" | "unbox"), [ a ] when
             this.IsReferenceToObject a && not (layout.Shape typeArguments.Head).IsObject && not (this.IsOpaque typeArguments.Head)
             ->
@@ -1475,13 +1653,9 @@ type Compiler(g: TcGlobals) as this =
         | _, "failwith", [ message ] -> exceptionWith Kind.Failure message
         | _, "invalidOp", [ message ] -> exceptionWith Kind.InvalidOperation message
         | _, "invalidArg", [ parameter; message ] ->
-            let parts = [ message; ir.Literal " (Parameter '"; parameter; ir.Literal "')" ]
-            let strings = layout.ArrayTypeOf stringType
-
-            exceptionWith
-                Kind.Argument
-                (this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ]))
-        | _, "nullArg", [ parameter ] -> exceptionWith Kind.ArgumentNull parameter
+            exceptionWith Kind.Argument (this.AboutParameter(message, parameter))
+        | _, "nullArg", [ parameter ] ->
+            exceptionWith Kind.ArgumentNull (this.AboutParameter(ir.Literal "Value cannot be null.", parameter))
         | _, "raise", [ exn ] -> WExpr.Throw exn
         | _, "reraise", _ ->
             match env.Caught with
@@ -1709,6 +1883,16 @@ type Compiler(g: TcGlobals) as this =
         | Expr.Match(_, m, tree, targets, _, ty) -> this.Decide(env, tree, targets, this.Instantiate(env, ty), m)
         | Expr.Op(op, typeArguments, arguments, m) ->
             this.Operation(env, e, op, instTypes env.Types typeArguments, arguments, m)
+        // a delegate is written as an object with one method `Invoke`: here it is that function
+        | Expr.Obj(objTy = objTy; overrides = [ TObjExprMethod(_, _, _, groups, body, _) ]) when
+            (layout.DelegateTy objTy).IsSome
+            ->
+            let lambda =
+                match List.concat groups with
+                | [] -> mkUnitDelayLambda g body.Range body
+                | parameters -> mkLambdas g body.Range [] parameters (body, tyOfExpr g body)
+
+            this.Expr(env, lambda)
         | Expr.Obj(_, objTy, baseVal, ctorCall, overrides, interfaces, m) ->
             this.ObjectExpression(env, this.Instantiate(env, objTy), baseVal, ctorCall, overrides, interfaces, m)
         | Expr.Quote(range = m) -> unsupported m "quotations"
@@ -2074,7 +2258,7 @@ type Compiler(g: TcGlobals) as this =
             | e -> e
 
         let sourceType, compiled =
-            match this.Collection sourceType with
+            match this.Entries sourceType with
             | Some(items, convert) -> items, (fun () -> convert (this.Expr(env, source)))
             | None -> sourceType, (fun () -> this.Expr(env, source))
 
@@ -2328,13 +2512,7 @@ type Compiler(g: TcGlobals) as this =
         // a method on a value of a type parameter takes the address of a copy: the values here are not changed by it
         | TOp.LValueOp(LAddrOf _, vref), [] when not vref.IsMutable || vref.LogicalName = "copyOfStruct" -> this.Expr(env, exprForValRef m vref)
         | TOp.LValueOp(LSet, vref), [ assigned ] ->
-            let assigned = value assigned
-
-            match env.Names.TryFind vref.Deref.Stamp with
-            | Some(name, _) -> effect (WExpr.Assign(name, assigned))
-            | None ->
-                let name = this.ValueGlobal(vref.Deref, layout.WType vref.Deref.Type)
-                effect (WExpr.GlobalSet(name, assigned))
+            effect (this.Store(env, vref, value assigned))
         | TOp.ILAsm(instructions, returns), _ -> this.Assembly(env, instructions, arguments, instTypes env.Types returns, m)
         | TOp.ILCall(valUseFlag = NormalValUse; ilMethRef = method), [] when
             method.Name = ".ctor" && method.DeclaringTypeRef.FullName = "System.Object"
@@ -2442,6 +2620,46 @@ type Compiler(g: TcGlobals) as this =
     /// The .NET methods that F# code reaches directly
     member private this.Method(env: Env, method: ILMethodRef, arguments: Expr list, result: TType, m: range) : WExpr =
         let inner = notTail env
+        // out parameters: the variable whose address is passed gets a reference cell for the call
+        let outs =
+            [
+                let receivers = arguments.Length - method.ArgTypes.Length
+
+                for i, e in List.indexed arguments do
+                    match stripDebugPoints e with
+                    | Expr.Op(TOp.LValueOp(LAddrOf _, vref), _, [], _) when i >= receivers ->
+                        match method.ArgTypes[i - receivers] with
+                        | ILType.Byref _ -> yield i, vref
+                        | _ -> ()
+                    | _ -> ()
+            ]
+
+        match outs with
+        | (at, vref) :: _ when not (isRefCellTy g (this.TypeOf(env, arguments[at]))) ->
+            let cellType = mkRefCellTy g (this.Instantiate(env, vref.Type))
+            let wcell = layout.WType cellType
+            let cellName = ir.Fresh "out"
+            let cell = WExpr.LocalGet(cellName, wcell)
+            let element = layout.WType(this.Instantiate(env, vref.Type))
+            let current = this.Expr(inner, exprForValRef m vref)
+            let call = this.Call(env, method, arguments, Some(at, cellType, cell), result, m)
+
+            WExpr.Let(
+                cellName,
+                WExpr.StructNew(layout.RecordType(this.RefCell(cellType, m)), [ current ], wcell),
+                ir.Bind(
+                    call,
+                    fun returned -> andThen [ this.Store(env, vref, WExpr.StructGet(cell, 0, element)) ] returned
+                )
+            )
+        | _ -> this.Call(env, method, arguments, None, result, m)
+
+    /// `replaced`: an argument that stands for another, with its type and value
+    member private this.Call
+        (env: Env, method: ILMethodRef, arguments: Expr list, replaced: (int * TType * WExpr) option, result: TType, m: range)
+        : WExpr =
+        let inner = notTail env
+
         // the receiver of a method of a struct, or of a type parameter, is passed by address: the value is meant
         let types =
             [
@@ -2450,7 +2668,18 @@ type Compiler(g: TcGlobals) as this =
                     if isByrefTy g ty then destByrefTy g ty else ty
             ]
 
-        let values = [ for e in arguments -> this.Expr(inner, e) ]
+        let values =
+            arguments
+            |> List.mapi (fun i e ->
+                match replaced with
+                | Some(at, _, value) when at = i -> value
+                | _ -> this.Expr(inner, e))
+
+        let types =
+            match replaced with
+            | Some(at, ty, _) -> types |> List.updateAt at ty
+            | None -> types
+
         let owner = method.DeclaringTypeRef.FullName
 
         let newException kind (message: WExpr) =
@@ -2459,7 +2688,12 @@ type Compiler(g: TcGlobals) as this =
 
         match owner, method.Name, values with
         | "System.Object", ".ctor", [] -> unitValue
+        | "System.Object", "GetHashCode", [ value ] -> ops.Hash(m, types.Head, value)
+        | _ when (this.MethodModule(method, types)).IsSome ->
+            this.LibraryMethod((this.MethodModule(method, types)).Value, method, types, result, values, m)
         | "System.Object", "ToString", [ value ] -> printer.Text(m, types.Head, value)
+        | _, "Invoke", _ when (layout.DelegateTy types.Head).IsSome ->
+            this.ApplyClosure(notTail env, values.Head, (layout.DelegateTy types.Head).Value, arguments.Tail)
         | "System.Object", "Equals", [ a; b ] -> ops.Equal(m, types.Head, a, b)
         | _, _, instance :: arguments when
             method.CallingConv.IsInstance
@@ -2482,10 +2716,6 @@ type Compiler(g: TcGlobals) as this =
         | "System.String", "get_Length", [ text ] -> WExpr.ArrayLen text
         | "System.Collections.Generic.KeyValuePair`2", ("get_Key" | "get_Value"), [ pair ] ->
             WExpr.StructGet(pair, (if method.Name = "get_Key" then 0 else 1), layout.WType result)
-        | ("System.String" | "System.Char"), name, _ when this.HasMethod(owner, name, types) ->
-            this.Runtime(this.MethodName(name, types, method), values)
-        | "System.Int32", "Parse", [ text ] -> this.Runtime("parseInt32", [ text ])
-        | "System.Int64", "Parse", [ text ] -> this.Runtime("parseInt64", [ text ])
         | "System.Math", "Sqrt", [ x ] -> WExpr.Unary(WUnaryOp.Sqrt, x, WType.F64)
         | "System.Math", "Floor", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Floor, x, WType.F64)
         | "System.Math", "Ceiling", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Ceil, x, WType.F64)
@@ -2502,19 +2732,24 @@ type Compiler(g: TcGlobals) as this =
         | "System.Exception", ".ctor", [ message ] -> newException Kind.Failure message
         | "System.ArgumentException", ".ctor", [ message ] -> newException Kind.Argument message
         | "System.ArgumentException", ".ctor", [ message; parameter ] ->
-            let parts = [ message; ir.Literal " (Parameter '"; parameter; ir.Literal "')" ]
-            let strings = layout.ArrayTypeOf stringType
-
-            newException
-                Kind.Argument
-                (this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ]))
-        | "System.ArgumentNullException", ".ctor", [ parameter ] -> newException Kind.ArgumentNull parameter
+            newException Kind.Argument (this.AboutParameter(message, parameter))
+        | "System.ArgumentNullException", ".ctor", [ parameter ] ->
+            newException Kind.ArgumentNull (this.AboutParameter(ir.Literal "Value cannot be null.", parameter))
+        | "System.ArgumentOutOfRangeException", ".ctor", [ parameter; message ] ->
+            newException Kind.ArgumentOutOfRange (this.AboutParameter(message, parameter))
         | "System.InvalidOperationException", ".ctor", [ message ] -> newException Kind.InvalidOperation message
+        | "System.NotSupportedException", ".ctor", [ message ] -> newException Kind.NotSupported message
         | "System.Collections.Generic.KeyNotFoundException", ".ctor", [ message ] ->
             newException Kind.KeyNotFound message
         | _ ->
             ignore result
             unsupported m "the .NET method %s.%s" owner method.Name
+
+    /// .NET's `message (Parameter 'name')`
+    member private this.AboutParameter(message: WExpr, parameter: WExpr) : WExpr =
+        let strings = layout.ArrayTypeOf stringType
+        let parts = [ message; ir.Literal " (Parameter '"; parameter; ir.Literal "')" ]
+        this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ])
 
     // ── the program ──────────────────────────────────────────────────────────
 
@@ -2525,12 +2760,9 @@ type Compiler(g: TcGlobals) as this =
             // types of the library that stand for types of .NET and FSharp.Core
             if isLibrary then
                 for tycon in tycons do
-                    match tycon.LogicalName with
-                    | "Sequence`1" -> redirected["System.Collections.Generic.IEnumerable`1"] <- mkLocalEntityRef tycon
-                    | "KeyValue`2" -> redirected["System.Collections.Generic.KeyValuePair`2"] <- mkLocalEntityRef tycon
-                    | "MapOf`2" -> redirected["Microsoft.FSharp.Collections.FSharpMap`2"] <- mkLocalEntityRef tycon
-                    | "SetOf`1" -> redirected["Microsoft.FSharp.Collections.FSharpSet`1"] <- mkLocalEntityRef tycon
-                    | _ -> ()
+                    for own, name in standsFor do
+                        if own = tycon.LogicalName then
+                            redirected[name] <- mkLocalEntityRef tycon
 
             for binding in bindings do
                 match binding with

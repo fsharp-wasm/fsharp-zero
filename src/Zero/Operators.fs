@@ -32,15 +32,28 @@ module Kind =
     [<Literal>]
     let InvalidCast = 6
 
-    /// the kinds a .NET exception type stands for, itself and what derives from it
+    [<Literal>]
+    let ArgumentOutOfRange = 7
+
+    [<Literal>]
+    let NotSupported = 8
+
+    /// the .NET exception types the back end knows: the kinds each stands for (itself and what derives from it)
+    let types =
+        dict [
+            "System.ArgumentException", [ Argument; ArgumentNull; ArgumentOutOfRange ]
+            "System.ArgumentNullException", [ ArgumentNull ]
+            "System.ArgumentOutOfRangeException", [ ArgumentOutOfRange ]
+            "System.InvalidOperationException", [ InvalidOperation ]
+            "System.Collections.Generic.KeyNotFoundException", [ KeyNotFound ]
+            "System.DivideByZeroException", [ DivideByZero ]
+            "System.InvalidCastException", [ InvalidCast ]
+            "System.NotSupportedException", [ NotSupported ]
+        ]
+
     let ofType (fullName: string) =
-        match fullName with
-        | "System.ArgumentException" -> Some [ Argument; ArgumentNull ]
-        | "System.ArgumentNullException" -> Some [ ArgumentNull ]
-        | "System.InvalidOperationException" -> Some [ InvalidOperation ]
-        | "System.Collections.Generic.KeyNotFoundException" -> Some [ KeyNotFound ]
-        | "System.DivideByZeroException" -> Some [ DivideByZero ]
-        | "System.InvalidCastException" -> Some [ InvalidCast ]
+        match types.TryGetValue fullName with
+        | true, kinds -> Some kinds
         | _ -> None
 
 /// wraps a result of `byte`, `int16` and the like back into its range
@@ -348,6 +361,77 @@ type Operators
             ),
             WType.I32
         )
+
+    /// equal values have equal hashes; the numbers themselves are not .NET's
+    member this.Hash(m: range, ty: TType, value: WExpr) : WExpr =
+        match view ty, custom ty "GetHashCode" with
+        | Some(seen, convert), _ -> this.Hash(m, seen, convert value)
+        | None, Some hashed -> hashed value value
+        | None, None ->
+            let folded (bits: WExpr) =
+                ir.Bind(
+                    bits,
+                    fun bits ->
+                        binary
+                            WBinaryOp.Xor
+                            WType.I32
+                            (WExpr.Unary(WUnaryOp.WrapI64, bits, WType.I32))
+                            (WExpr.Unary(WUnaryOp.WrapI64, binary WBinaryOp.ShrU WType.I64 bits (i64 32L), WType.I32))
+                )
+
+            // adding zero turns -0.0 into 0.0, which it equals
+            let floating (x: WExpr) =
+                folded (WExpr.Unary(WUnaryOp.ReinterpretF64ToI64, binary WBinaryOp.Add WType.F64 x (WExpr.Const(WConst.F64 0.0)), WType.I64))
+
+            match layout.Shape ty with
+            | Shape.Int32 _ -> value
+            | Shape.Int64 _ -> folded value
+            | Shape.Float32 -> floating (WExpr.Unary(WUnaryOp.PromoteF32, value, WType.F64))
+            | Shape.Float64 -> floating value
+            | Shape.String -> runtime "hashString" [ value ]
+            | Shape.Exception
+            | Shape.Function _ -> i32 0
+            | shape ->
+                let w = layout.WType ty
+
+                let name =
+                    ir.Generated(
+                        $"hash{layout.Key ty}",
+                        [ "a", w ],
+                        WType.I32,
+                        fun _ -> this.HashShape(m, ty, shape, WExpr.LocalGet("a", w))
+                    )
+
+                WExpr.Call(name, [ value ], WType.I32)
+
+    member private this.HashShape(m: range, ty: TType, shape: Shape, a: WExpr) : WExpr =
+        let combine (seed: WExpr) (fields: (TType * WExpr) list) =
+            (seed, fields)
+            ||> List.fold (fun h (t, x) ->
+                binary WBinaryOp.Add WType.I32 (binary WBinaryOp.Mul WType.I32 h (i32 31)) (this.Hash(m, t, x)))
+
+        match shape with
+        | Shape.Tuple _
+        | Shape.Record _ -> combine (i32 17) [ for t, x, _ in this.Components(shape, a, a) -> t, x ]
+        | Shape.Union(tcref, args) ->
+            let union = layout.Union(tcref, args)
+            let tag = WExpr.StructGet(a, 0, WType.I32)
+
+            List.foldBack
+                (fun (i, case) other ->
+                    let index, fieldTypes = union.Cases[i]
+
+                    let fields =
+                        layout.CaseTypes(tcref, args, case)
+                        |> List.mapi (fun f t -> t, WExpr.StructGet(WExpr.Cast(a, WType.Ref(index, true)), f + 1, fieldTypes[f]))
+
+                    WExpr.If(equalsI32 tag (i32 i), combine (i32 i) fields, other, WType.I32))
+                (tcref.UnionCasesAsList
+                 |> List.indexed
+                 |> List.filter (fun (i, _) -> not (snd union.Cases[i]).IsEmpty))
+                tag
+        | Shape.Array _ -> WExpr.If(WExpr.RefIsNull a, i32 0, WExpr.ArrayLen a, WType.I32)
+        | _ -> unsupported m "the hash of this type"
 
     /// negative, zero or positive, as `compare` returns it
     member this.Order(m: range, ty: TType, a: WExpr, b: WExpr) : WExpr =
