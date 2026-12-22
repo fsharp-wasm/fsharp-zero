@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Differential test of fsz: every case runs on .NET and as WebAssembly GC, and stdout and the exit code must agree.
+# A file of `rejected/` must not build; its first line says what fsz has to report.
 #
 #   tests/zero/wasm/run.sh [case]...      needs ./build/build.sh -c Release once, Node 22+, and Wasmtime if on PATH
 set -uo pipefail
@@ -27,16 +28,9 @@ printf -- '--noframework\n--targetprofile:netcore\n--target:exe\n--nologo\n-r:%s
 engines=(node)
 command -v wasmtime >/dev/null && engines+=(wasmtime)
 
-run_wasm() {
-    case $1 in
-    node) node --no-warnings --experimental-wasm-exnref "$here/node.mjs" "$2" ;;
-    wasmtime) wasmtime run -W gc=y,function-references=y,exceptions=y "$2" ;;
-    esac
-}
-
 # a case is a file, or a directory of files compiled in the order of their names
 cases=("$@")
-[ ${#cases[@]} -eq 0 ] && cases=("$here"/cases/*)
+[ ${#cases[@]} -eq 0 ] && cases=("$here"/cases/* "$here"/rejected/*)
 passed=0
 failed=0
 
@@ -46,7 +40,16 @@ for case in "${cases[@]}"; do
     [ -d "$case" ] && sources=("$case"/*.fs)
     problem=
 
-    if ! "$dotnet" "$fsc" "@$out/fsc.rsp" "${sources[@]}" -o:"$out/$name.dll" >"$out/$name.fsc" 2>&1; then
+    if [[ $case == */rejected/* ]]; then
+        expected=$(sed -n '1s#^// expect: ##p' "$case")
+
+        if "$dotnet" "$fsz" build "$case" -o "$out/$name.wasm" >"$out/$name.fsz" 2>&1; then
+            problem="fsz built it"
+        elif ! grep -qF -- "$expected" "$out/$name.fsz"; then
+            problem="expected: $expected
+$(head -3 "$out/$name.fsz")"
+        fi
+    elif ! "$dotnet" "$fsc" "@$out/fsc.rsp" "${sources[@]}" -o:"$out/$name.dll" >"$out/$name.fsc" 2>&1; then
         problem="fsc: $(grep -m3 error "$out/$name.fsc")"
     elif ! "$dotnet" "$fsz" build "${sources[@]}" -o "$out/$name.wasm" >"$out/$name.fsz" 2>&1; then
         problem="fsz: $(head -3 "$out/$name.fsz")"
@@ -56,7 +59,7 @@ for case in "${cases[@]}"; do
         ("$dotnet" "$out/$name.dll" >"$out/$name.net"; exit $?) 2>/dev/null
         expected=$?
         for engine in "${engines[@]}"; do
-            run_wasm "$engine" "$out/$name.wasm" >"$out/$name.$engine" 2>"$out/$name.$engine.err"
+            FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" >"$out/$name.$engine" 2>"$out/$name.$engine.err"
             actual=$?
             if [ $actual -ne $expected ] || ! cmp -s "$out/$name.net" "$out/$name.$engine"; then
                 problem="$engine: exit $actual (.NET $expected)
@@ -69,7 +72,12 @@ $(grep -m3 -i error "$out/$name.$engine.err")"
 
     if [ -z "$problem" ]; then
         passed=$((passed + 1))
-        printf '  ok    %-20s %6s bytes\n' "$name" "$(stat -c %s "$out/$name.wasm")"
+
+        if [[ $case == */rejected/* ]]; then
+            printf '  ok    %-20s rejected\n' "$name"
+        else
+            printf '  ok    %-20s %6s bytes\n' "$name" "$(stat -c %s "$out/$name.wasm")"
+        fi
     else
         failed=$((failed + 1))
         printf '  FAIL  %s\n%s\n' "$name" "$problem"

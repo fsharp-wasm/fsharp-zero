@@ -1,6 +1,7 @@
 /// fsz build <file.fs>... [-o app.wasm] [--wat]
 /// fsz check <file.fs>...      everything the back end cannot compile yet, most frequent first
 /// fsz dump  <file.fs>...      the typed tree the back end sees, one binding after the other
+/// fsz run   <app.wasm>        on Wasmtime or Node
 module internal FSharp.Zero.Wasm.Program
 
 open System
@@ -19,7 +20,7 @@ type private Options =
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...\n       fsz dump <file.fs>..."
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...\n       fsz dump <file.fs>...\n       fsz run <app.wasm>"
     2
 
 let rec private parse (options: Options) (arguments: string list) =
@@ -35,34 +36,71 @@ let rec private parse (options: Options) (arguments: string list) =
             rest
     | _ -> None
 
+/// the module of a checked program, and the compiler that made it
+let private compile (program: Frontend.Checked) (start: Compile.Start) =
+    let compiler = Compile.Compiler(program.Globals)
+
+    let lowered =
+        compiler.Program(program.Files, start)
+        |> WasmGc.Pipeline.Lower.lowerModule
+        |> WasmGc.Pipeline.UniqueLocals.uniqueModule
+
+    compiler,
+    { lowered with
+        Functions =
+            lowered.Functions
+            |> List.map (WasmGc.Runtime.Locals.castJoinParams >> WasmGc.Runtime.Locals.resolveLocals)
+    }
+
+let private write (path: string) complete =
+    File.WriteAllBytes(path, complete |> WasmGc.Emit.Emit.emitModule |> WasmGc.Emit.Encoder.encodeModule)
+
+/// builds the guards as a module of their own and runs it: the build fails if one of them does not hold
+let private guard (program: Frontend.Checked) =
+    let path = Path.ChangeExtension(Path.GetTempFileName(), ".wasm")
+
+    try
+        write path (snd (compile program Compile.Start.Guards))
+
+        match Engine.run path with
+        | Ok 0 -> true
+        | Ok _ ->
+            eprintfn "fsz: the guards of this program do not hold"
+            false
+        | Error reason ->
+            eprintfn "fsz: the guards cannot run: %s" reason
+            false
+    finally
+        File.Delete path
+
 let private build (options: Options) =
     match Frontend.check options.Sources with
     | Error errors ->
         errors |> List.iter (eprintfn "%O")
         1
-    | Ok checkedProgram ->
+    | Ok program ->
         try
-            let lowered =
-                Compile.Compiler(checkedProgram.Globals).Program(checkedProgram.Files)
-                |> WasmGc.Pipeline.Lower.lowerModule
-                |> WasmGc.Pipeline.UniqueLocals.uniqueModule
+            let compiler, complete = compile program Compile.Start.Program
 
-            let complete =
-                { lowered with
-                    Functions =
-                        lowered.Functions
-                        |> List.map (WasmGc.Runtime.Locals.castJoinParams >> WasmGc.Runtime.Locals.resolveLocals)
-                }
+            if compiler.HasGuards && not (guard program) then
+                1
+            else
+                write options.Output complete
 
-            File.WriteAllBytes(options.Output, complete |> WasmGc.Emit.Emit.emitModule |> WasmGc.Emit.Encoder.encodeModule)
+                if options.Wat then
+                    File.WriteAllText(Path.ChangeExtension(options.Output, ".wat"), WasmGc.Emit.Wat.moduleToWat complete)
 
-            if options.Wat then
-                File.WriteAllText(Path.ChangeExtension(options.Output, ".wat"), WasmGc.Emit.Wat.moduleToWat complete)
-
-            0
+                0
         with Unsupported(what, range) ->
             eprintfn "%s(%d,%d): fsz does not compile yet: %s" range.FileName range.StartLine (range.StartColumn + 1) what
             1
+
+let private run (wasm: string) =
+    match Engine.run wasm with
+    | Ok exitCode -> exitCode
+    | Error reason ->
+        eprintfn "fsz: %s" reason
+        2
 
 let private check (sources: string list) =
     match Frontend.check sources with
@@ -74,7 +112,8 @@ let private check (sources: string list) =
         let survey range what = found.Add((what, range))
 
         try
-            Compile.Compiler(checkedProgram.Globals, survey).Program(checkedProgram.Files) |> ignore
+            Compile.Compiler(checkedProgram.Globals, survey).Program(checkedProgram.Files, Compile.Start.Program)
+            |> ignore
         with error ->
             found.Add(($"internal: {error.Message}", Range.range0))
 
@@ -125,4 +164,5 @@ let main argv =
         | None -> usage ()
     | "check" :: (_ :: _ as sources) -> check sources
     | "dump" :: (_ :: _ as sources) -> dump sources
+    | [ "run"; wasm ] -> run wasm
     | _ -> usage ()

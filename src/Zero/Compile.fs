@@ -8,6 +8,7 @@ module internal FSharp.Zero.Wasm.Compile
 
 open System
 open System.Collections.Generic
+open System.IO
 open Internal.Utilities.Collections
 open FSharp.Compiler
 open FSharp.Compiler.AbstractIL.IL
@@ -145,6 +146,18 @@ let private reflectionName (tcref: TyconRef) =
 let private printers =
     HashSet [ "printf"; "printfn"; "eprintf"; "eprintfn"; "sprintf"; "failwithf"; "ksprintf" ]
 
+/// the attribute of a guard: a function the build runs, and fails when it returns false
+[<Literal>]
+let private guardAttribute = "FSharp.Zero.GuardAttribute"
+
+/// What the module does when it starts
+[<RequireQualifiedAccess>]
+type Start =
+    /// the program: initialisers, then the entry point
+    | Program
+    /// the initialisers, then every guard; the exit code is 1 if one does not hold
+    | Guards
+
 /// .NET types the library implements: the library's type that stands for each, and the module of its methods
 let private libraryTypes =
     [
@@ -233,6 +246,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
     /// the type numbers of classes and object expressions
     let classNumbers = Dictionary<string, int>()
     let functions = Dictionary<string, Function>()
+    let guards = ResizeArray<Function>()
+    /// what the program's own files declare, for a survey to compile whether it is reached or not
+    let declared = ResizeArray<Function>()
     let library = Dictionary<struct (string * string), Function>()
     let machine = Dictionary<string, string>()
     let instances = Dictionary<string, string>()
@@ -2961,6 +2977,12 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         else
             functions[identity g v] <- fn
 
+            if not isLibrary then
+                declared.Add fn
+
+                if v.Attribs |> List.exists (fun (Attrib(tcref, _, _, _, _, _, _)) -> fullName tcref = guardAttribute) then
+                    guards.Add fn
+
             if isLibrary then
                 library[struct (container, v.LogicalName)] <- fn
             elif ValHasWellKnownAttribute g WellKnownValAttributes.EntryPointAttribute v then
@@ -2989,19 +3011,50 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         while pending.Count > 0 do
             this.Attempt(pending.Dequeue(), ())
 
+    /// whether the program declares guards, known once its files are declared
+    member _.HasGuards = guards.Count > 0
+
+    member private this.CheckGuard(fn: Function) : WExpr =
+        let where = $"{Path.GetFileName fn.Val.Range.FileName}:{fn.Val.Range.StartLine}"
+
+        match fn.Groups with
+        | [ [ unit ] ] when isUnitTy g unit.Type && fn.Typars.IsEmpty && isBoolTy g (tyOfExpr g fn.Body) ->
+            let callee = this.CalleeOf(this.EmptyEnv, fn, [])
+            let failed = ir.Literal $"guard does not hold: {fn.Val.DisplayName} ({where})"
+
+            WExpr.If(
+                callee.Invoke false [ i32 0 ],
+                WExpr.Nop,
+                WExpr.Sequence
+                    [
+                        this.Runtime("writeLine", [ i32 2; failed ])
+                        WExpr.Assign("exitCode", i32 1)
+                    ],
+                WType.Void
+            )
+        | _ -> unsupported fn.Val.Range "a guard that is not a function of type unit -> bool"
+
     /// The files of the library first, then those of the program, in compilation order
-    member this.Program(files: (CheckedImplFile * bool) list) : WModule =
+    member this.Program(files: (CheckedImplFile * bool) list, start: Start) : WModule =
         for CheckedImplFile(contents = contents), isLibrary in files do
             this.Declare(contents, isLibrary)
 
         let initialised = [ for make in initialisers -> this.Attempt(make, WExpr.Nop) ]
 
+        // generic functions are compiled for `int`
+        if survey.IsSome then
+            for fn in declared do
+                if not fn.Groups.IsEmpty && not fn.Val.IsCompilerGenerated then
+                    let types = [ for typar in fn.Typars -> typar, g.int32_ty ]
+                    this.Attempt((fun () -> this.Instance(fn, types) |> ignore), ())
+
         let exitCode = WExpr.LocalGet("exitCode", WType.I32)
 
         let main =
-            match entryPoint with
-            | None -> []
-            | Some fn ->
+            match start, entryPoint with
+            | Start.Guards, _ -> [ for fn in guards -> this.Attempt((fun () -> this.CheckGuard fn), WExpr.Nop) ]
+            | Start.Program, None -> []
+            | Start.Program, Some fn ->
                 let callee = this.CalleeOf(this.EmptyEnv, fn, [])
                 let strings = layout.ArrayTypeOf stringType
                 let argv = WExpr.ArrayNewFixed(strings, [], WType.Ref(strings, true))

@@ -1,0 +1,58 @@
+/// Runs a compiled module: on Wasmtime if it is there, otherwise on Node with the WASI host shipped beside fsz.
+/// `FSZ_ENGINE` picks one.
+module internal FSharp.Zero.Wasm.Engine
+
+open System
+open System.Diagnostics
+open System.IO
+
+type private Engine =
+    {
+        Command: string
+        Arguments: string list
+    }
+
+let private engines =
+    [
+        {
+            Command = "wasmtime"
+            Arguments = [ "run"; "-W"; "gc=y,function-references=y,exceptions=y" ]
+        }
+        {
+            Command = "node"
+            Arguments =
+                [
+                    "--no-warnings"
+                    "--experimental-wasm-exnref"
+                    Path.Combine(AppContext.BaseDirectory, "wasi.mjs")
+                ]
+        }
+    ]
+
+let private onPath (command: string) =
+    let path = Environment.GetEnvironmentVariable "PATH" |> Option.ofObj
+    let directories = (defaultArg path "").Split Path.PathSeparator
+    directories |> Array.exists (fun d -> File.Exists(Path.Combine(d, command)) || File.Exists(Path.Combine(d, command + ".exe")))
+
+/// the exit code of the program, or why nothing could run it
+let run (wasm: string) : Result<int, string> =
+    let wanted = Environment.GetEnvironmentVariable "FSZ_ENGINE" |> Option.ofObj
+
+    let chosen =
+        engines
+        |> List.tryFind (fun e ->
+            match wanted with
+            | Some name -> e.Command = name
+            | None -> onPath e.Command)
+
+    match chosen with
+    | None -> Error "no engine: install wasmtime or node, or set FSZ_ENGINE"
+    | Some engine ->
+        let start = ProcessStartInfo(engine.Command, UseShellExecute = false)
+
+        for argument in engine.Arguments @ [ wasm ] do
+            start.ArgumentList.Add argument
+
+        use started = Process.Start start |> nonNull
+        started.WaitForExit()
+        Ok started.ExitCode
