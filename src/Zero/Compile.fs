@@ -605,12 +605,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             match library.TryGetValue(struct (container, name)) with
             | true, fn ->
                 let (ValReprInfo(_, groups, _)) = arityOfVal vref.Deref
-                // a property's getter takes a unit, which the library's function does not
-                let getter =
-                    match vref.MemberInfo with
-                    | Some info when info.MemberFlags.MemberKind = SynMemberKind.PropertyGet ->
-                        groups.Length > 0 && List.isEmpty (List.last groups)
-                    | _ -> false
+                // a property's getter or a method without arguments takes a unit, which the library's function does not
+                let getter = vref.IsMember && groups.Length > 0 && List.isEmpty (List.last groups)
 
                 // the prelude's type parameters are found by matching its signature against FSharp.Core's
                 let actual =

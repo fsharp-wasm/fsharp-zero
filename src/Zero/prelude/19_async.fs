@@ -76,7 +76,7 @@ module AsyncRuntime =
 module FSharpAsyncBuilder =
     let Return (_: AsyncBuilderOf) (value: 'T) = AsyncRuntime.succeed value
     let ReturnFrom (_: AsyncBuilderOf) (computation: AsyncOf<'T>) = computation
-    let Zero (_: AsyncBuilderOf) () = AsyncRuntime.succeed ()
+    let Zero (_: AsyncBuilderOf) = AsyncRuntime.succeed ()
     let Delay (_: AsyncBuilderOf) (make: unit -> AsyncOf<'T>) = AsyncRuntime.delay make
     let Bind (_: AsyncBuilderOf) (computation: AsyncOf<'T>, next: 'T -> AsyncOf<'U>) = AsyncRuntime.bind computation next
 
