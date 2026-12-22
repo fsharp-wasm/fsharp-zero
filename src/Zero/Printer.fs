@@ -24,6 +24,7 @@ type Host =
         Pretty: WExpr -> WExpr
         /// the entries of a mutable collection of .NET, as a list
         Items: TType -> WExpr -> (TType * WExpr) option
+        Constant: Const -> TType -> WExpr
     }
 
 type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, host: Host) =
@@ -57,8 +58,30 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
         | Some text -> text
         | None -> this.Plain(m, ty, value)
 
+    /// the name of the case with this number; the number itself when there is none
+    member private this.Enum(m: range, ty: TType, value: WExpr) : WExpr =
+        let tcref = tcrefOfAppTy g ty
+
+        if HasFSharpAttribute g g.attrib_FlagsAttribute tcref.Attribs then
+            unsupported m "the text of a flags enum"
+
+        let number = underlyingTypeOfEnumTy g ty
+
+        ir.Bind(
+            value,
+            fun value ->
+                (tcref.AllFieldsArray, this.Plain(m, number, value))
+                ||> Array.foldBack (fun field otherwise ->
+                    match field.LiteralValue with
+                    | Some literal when field.IsStatic ->
+                        let is = compare WCompareOp.Eq value (host.Constant literal number)
+                        WExpr.If(is, ir.Literal field.LogicalName, otherwise, text)
+                    | _ -> otherwise)
+        )
+
     member private this.Plain(m: range, ty: TType, value: WExpr) : WExpr =
         match layout.Shape ty with
+        | _ when isFSharpEnumTy g ty -> this.Enum(m, ty, value)
         | _ when typeEquiv g ty g.char_ty -> call "charToString" [ value ]
         | _ when typeEquiv g ty g.bool_ty -> call "boolToString" [ value ]
         | Shape.String -> ir.Bind(value, fun s -> WExpr.If(WExpr.RefIsNull s, ir.Literal "", s, text))
@@ -86,6 +109,8 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
         | Shape.Exception -> WExpr.StructGet(value, 1, text)
         | Shape.Object _
         | Shape.Opaque -> host.ToString value
+        // an anonymous record's `ToString` is its `%A`
+        | _ when isAnonRecdTy g ty -> this.Pretty(m, ty, value)
         // .NET's tuples show their items by `ToString`, without the quotes of `%A`
         | Shape.Tuple elements ->
             ir.Bind(
@@ -112,6 +137,7 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
         | None ->
 
         match layout.Shape ty with
+        | _ when isFSharpEnumTy g ty -> this.Enum(m, ty, value)
         | Shape.Record(_, [ element ]) when layout.IsSeq ty ->
             host.Call "seqLayout" [ element ] [ this.Each(m, element); value ]
         | Shape.Record(tcref, [ key; item ]) when fullName tcref = "FSharp.Zero.Prelude.KeyValue`2" ->
@@ -176,23 +202,26 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
         host.Closure element g.string_ty (fun x -> this.Pretty(m, element, x))
 
     member private this.Body(m: range, ty: TType, shape: Shape, v: WExpr) : WExpr =
-        match shape with
-        | Shape.Tuple elements ->
+        let record (names: string seq) (types: TType list) =
+            let names = [ for name in names -> ir.Literal name ]
+
+            let values =
+                types |> List.mapi (fun i t -> this.Pretty(m, t, WExpr.StructGet(v, i, layout.WType t)))
+
+            call "record" [ strings names; strings values ]
+
+        match stripTyEqns g ty, shape with
+        | TType_anon(info, elements), _ -> record info.SortedNames elements
+        | _, Shape.Tuple elements ->
             let parts =
                 elements |> List.mapi (fun i t -> this.Pretty(m, t, WExpr.StructGet(v, i, layout.WType t)))
 
             call "sequence" [ ir.Literal "("; ir.Literal ", "; strings parts; ir.Literal ")" ]
-        | Shape.Array element -> host.Call "array" [ element ] [ this.Each(m, element); v ]
-        | Shape.Union(_, [ element ]) when isListType ty -> host.Call "list" [ element ] [ this.Each(m, element); v ]
-        | Shape.Record(tcref, args) ->
-            let names = [ for f in tcref.TrueInstanceFieldsAsList -> ir.Literal f.LogicalName ]
-
-            let values =
-                layout.FieldTypes(tcref, args)
-                |> List.mapi (fun i t -> this.Pretty(m, t, WExpr.StructGet(v, i, layout.WType t)))
-
-            call "record" [ strings names; strings values ]
-        | Shape.Union(tcref, args) ->
+        | _, Shape.Array element -> host.Call "array" [ element ] [ this.Each(m, element); v ]
+        | _, Shape.Union(_, [ element ]) when isListType ty -> host.Call "list" [ element ] [ this.Each(m, element); v ]
+        | _, Shape.Record(tcref, args) ->
+            record [ for f in tcref.TrueInstanceFieldsAsList -> f.LogicalName ] (layout.FieldTypes(tcref, args))
+        | _, Shape.Union(tcref, args) ->
             let union = layout.Union(tcref, args)
             let tag = WExpr.StructGet(v, 0, WType.I32)
 

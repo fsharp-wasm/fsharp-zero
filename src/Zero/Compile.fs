@@ -235,6 +235,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                             Some(this.Library(methods, "ToString_", [], [ value ]))
                         | _ -> this.Override(ty, "ToString") |> Option.map (fun call -> call value unitValue)
                 Pretty = fun value -> this.PrettyObject value
+                Constant = fun c ty -> this.Constant(c, ty, Range.range0)
                 Items = fun ty value -> (if (this.Mutable ty).IsSome then this.Entries ty else None) |> Option.map (fun (items, convert) -> items, convert value)
             }
         )
@@ -1673,6 +1674,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         | _, "isNull", [ a ] -> WExpr.RefIsNull a
         | _, "op_Dereference", [ cell ] -> WExpr.StructGet(cell, 0, resultType ())
         | _, "op_ColonEquals", [ cell; value ] -> effect (WExpr.StructSet(cell, 0, value))
+        // an enum is its number
+        | _, ("enum" | "EnumOfValue" | "EnumToValue"), [ value ] -> value
         | _, "ref", [ value ] -> WExpr.StructNew(layout.RecordType(this.RefCell(result, m)), [ value ], resultType ())
         | _, ("incr" | "decr"), [ cell ] ->
             ir.Bind(
@@ -2501,7 +2504,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         let unionOf (ucref: UnionCaseRef) = layout.Union(ucref.TyconRef, types)
 
         match op, arguments with
-        | TOp.Tuple _, _ ->
+        | TOp.Tuple _, _
+        | TOp.AnonRecd _, _ ->
             let values = values ()
             let ty = layout.TupleType(List.map layout.WType types)
             WExpr.StructNew(ty, values, WType.Ref(ty, true))
@@ -2550,7 +2554,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             let layout' = unionOf ucref
             let index, fields = layout'.Cases[ucref.Index]
             WExpr.StructGet(WExpr.Cast(value union, WType.Ref(index, true)), i + 1, fields[i])
-        | TOp.TupleFieldGet(_, i), [ tuple ] -> WExpr.StructGet(value tuple, i, layout.WType types[i])
+        | TOp.TupleFieldGet(_, i), [ tuple ]
+        | TOp.AnonRecdGet(_, i), [ tuple ] -> WExpr.StructGet(value tuple, i, layout.WType types[i])
         | TOp.Array, _ ->
             let ty = layout.ArrayType types[0]
 

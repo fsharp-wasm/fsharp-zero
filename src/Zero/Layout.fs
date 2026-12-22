@@ -170,6 +170,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | TType_tuple(_, elements) -> Shape.Tuple elements
         | TType_fun(domain, codomain, _) -> Shape.Function(domain, codomain)
         | ty when isArray1DTy g ty -> Shape.Array(destArrayTy g ty)
+        // an enum is its number; its names matter only where it is printed
+        | ty when isEnumTy g ty -> this.Shape(underlyingTypeOfEnumTy g ty)
         // a delegate is the function it stands for
         | ty when (this.DelegateTy ty).IsSome -> this.Shape((this.DelegateTy ty).Value)
         | ty when (this.AsSequence ty).IsSome -> this.Shape((this.AsSequence ty).Value)
@@ -191,10 +193,19 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | TType_forall(_, body) -> this.Shape body
         | TType_var _
         | TType_measure _ -> Shape.Opaque
-        | TType_anon _ -> unsupported Range.range0 "anonymous records"
+        // an anonymous record is the tuple of its fields, which the typed tree holds in the order of their names
+        | TType_anon(_, elements) -> Shape.Tuple elements
 
     /// A name for a type that is the same for equal types: the key of generic instantiations
     member this.Key(ty: TType) : string =
+        // types with the layout of another that print differently
+        match stripTyEqnsAndMeasureEqns g ty with
+        | TType_anon(info, elements) ->
+            let fields = Array.map2 (fun name t -> $"{name}:{this.Key t}") info.SortedNames (Array.ofList elements)
+            "{" + String.concat ";" fields + "}"
+        | ty when isFSharpEnumTy g ty -> fullName (tcrefOfAppTy g ty)
+        | _ ->
+
         match this.Shape ty with
         | Shape.Int32(bits, signed) -> $"i{bits}{(if signed then 's' else 'u')}"
         | Shape.Int64 signed -> if signed then "l" else "ul"
