@@ -37,6 +37,7 @@
     <Compile Include="Operators.fs" />
     <Compile Include="Objects.fs" />
     <Compile Include="Printer.fs" />
+    <Compile Include="Domain.fs" />
     <Compile Include="Compile.fs" />
     <Compile Include="Frontend.fs" />
     <Compile Include="Engine.fs" />

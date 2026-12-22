@@ -11,7 +11,37 @@ namespace Demo
 
 open FSharp.Zero
 
+type Light =
+    | Off
+    | Dimmed of bright: bool
+    | On
+
+type Switch = { Light: Light; Armed: bool }
+
 module Program =
+    let press switch =
+        match switch.Light with
+        | Off -> { switch with Light = Dimmed false }
+        | Dimmed false -> { switch with Light = Dimmed true }
+        | Dimmed true -> { switch with Light = On }
+        | On -> { switch with Light = Off }
+
+    // with parameters a guard is a statement about all values: every one is tried
+    [<Guard>]
+    let fourPressesComeBack (switch: Switch) =
+        switch |> press |> press |> press |> press = switch
+
+    [<Guard>]
+    let pressingKeepsArmed (switch: Switch) = (press switch).Armed = switch.Armed
+
+    [<Guard>]
+    let andIsCommutative (a: bool, b: bool) = (a && b) = (b && a)
+
+    [<Guard>]
+    let negationTwice (x: sbyte) (flag: bool option) =
+        int -(-x) = int x && Option.map not (Option.map not flag) = flag
+
+
     [<Terminating>]
     let rec insert x sorted =
         match sorted with

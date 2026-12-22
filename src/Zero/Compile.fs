@@ -3014,25 +3014,86 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
     /// whether the program declares guards, known once its files are declared
     member _.HasGuards = guards.Count > 0
 
+    /// A guard holds for every value of its parameters: they are tried in turn, and the first that fails is named
     member private this.CheckGuard(fn: Function) : WExpr =
         let where = $"{Path.GetFileName fn.Val.Range.FileName}:{fn.Val.Range.StartLine}"
+        let parameters = List.concat fn.Groups
 
-        match fn.Groups with
-        | [ [ unit ] ] when isUnitTy g unit.Type && fn.Typars.IsEmpty && isBoolTy g (tyOfExpr g fn.Body) ->
+        if parameters.IsEmpty || not fn.Typars.IsEmpty || not (isBoolTy g (tyOfExpr g fn.Body)) then
+            unsupported fn.Val.Range "a guard that is not a function to bool without type parameters"
+
+        let domains =
+            [
+                for v in parameters ->
+                    match Domain.ofType g layout v.Type with
+                    | Ok domain -> domain
+                    | Error why -> unsupported v.Range "a guard over %s: %s" v.DisplayName why
+            ]
+
+        let cases = domains |> List.fold (fun total d -> min (Domain.Limit + 1L) (total * d.Size)) 1L
+
+        if cases > Domain.Limit then
+            unsupported fn.Val.Range "a guard with more than %d cases" Domain.Limit
+
+        let name = ir.Fresh "case"
+        let case = WExpr.LocalGet(name, WType.I32)
+
+        // the parameters are the digits of the case number
+        let values =
+            domains
+            |> List.mapFold
+                (fun (stride: int64) d ->
+                    let shifted = binary WBinaryOp.DivS WType.I32 case (i32 (int stride))
+                    d.At(binary WBinaryOp.RemS WType.I32 shifted (i32 (int d.Size))), stride * d.Size)
+                1L
+            |> fst
+
+        let check (values: WExpr list) =
+            let shown =
+                [
+                    for v, value in List.zip parameters values do
+                        if not (isUnitTy g v.Type) then
+                            v.Type, value
+                ]
+
+            let counterexample = printer.Applied(fn.Val.Range, fn.Val.DisplayName, shown)
+
+            let report =
+                this.Runtime(
+                    "concatAll",
+                    [
+                        let strings = layout.ArrayTypeOf stringType
+
+                        WExpr.ArrayNewFixed(
+                            strings,
+                            [ ir.Literal "guard does not hold: "; counterexample; ir.Literal $" ({where})" ],
+                            WType.Ref(strings, true)
+                        )
+                    ]
+                )
+
             let callee = this.CalleeOf(this.EmptyEnv, fn, [])
-            let failed = ir.Literal $"guard does not hold: {fn.Val.DisplayName} ({where})"
 
             WExpr.If(
-                callee.Invoke false [ i32 0 ],
-                WExpr.Nop,
+                callee.Invoke false values,
+                WExpr.Assign(name, add case (i32 1)),
                 WExpr.Sequence
                     [
-                        this.Runtime("writeLine", [ i32 2; failed ])
+                        this.Runtime("writeLine", [ i32 2; report ])
                         WExpr.Assign("exitCode", i32 1)
+                        WExpr.Assign(name, i32 (int cases))
                     ],
                 WType.Void
             )
-        | _ -> unsupported fn.Val.Range "a guard that is not a function of type unit -> bool"
+
+        WExpr.LetMut(
+            name,
+            i32 0,
+            this.Loop(
+                (fun () -> compare WCompareOp.LtS case (i32 (int cases))),
+                [ ir.BindAll(values, check) ]
+            )
+        )
 
     /// The files of the library first, then those of the program, in compilation order
     member this.Program(files: (CheckedImplFile * bool) list, start: Start) : WModule =

@@ -41,9 +41,35 @@ swapped arguments and lexicographic orders. A value is smaller when a pattern, a
 
 Tests: `tests/zero/run.sh` (16 functions that must be rejected, 13 that must pass; the SDK's compiler accepts the same file).
 
+## Guards: proofs by evaluation (implemented, 2026-12-22)
+
+```fsharp
+type GuardAttribute() =          // in the namespace FSharp.Zero, as above
+    inherit System.Attribute()
+
+[<Guard>]
+let sortsTheSample () = sort [ 3; 1; 2 ] = [ 1; 2; 3 ]
+
+[<Guard>]
+let fourPressesComeBack (switch: Switch) =
+    switch |> press |> press |> press |> press = switch
+```
+
+`fsz build` runs every guard and fails the build if one returns false. For any other F# compiler a guard is a function nothing calls.
+
+- `unit -> bool` states one fact (Lean's `#guard`).
+- With parameters of **finite types** a guard is a statement about all their values (Lean's `decide`): every case is tried, and the first that fails is named:
+  `guard does not hold: threePressesComeBack (Dimmed true) (counterexample.fs:25)`.
+  Finite: `unit`, `bool`, `byte`, `sbyte`, `int16`, `uint16`, `char`, and tuples, records and unions of finite types; at most 1 000 000 cases. `int`, `string`, lists and recursive types have no end of values.
+- A guard runs as WebAssembly (Wasmtime or Node) compiled by the same back end as the program, so it cannot mean something else there. It is as good a proof as that back end is correct;
+  there is no independent kernel yet.
+- Guards need not be `Terminating`; one that does not end keeps the build from ending.
+
+Tests: `tests/zero/wasm/cases/guards.fs` (must build), `tests/zero/wasm/rejected/` (must not).
+
 ## Next, in this order
 
-1. **Evaluation at compile time** of terminating functions (literals computed by functions).
+1. **Evaluation at compile time**: literals computed by terminating functions, emitted as constants.
 2. **Refinement and indexed types**: a vector that knows its length.
 3. **Dependent functions** with proofs that are erased. This is not an extension of F#'s inference: a small kernel checks an elaborated core for the dependent fragment, and what it accepts is erased
    to the ordinary typed tree. F# code is inferred as today.
