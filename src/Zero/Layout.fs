@@ -202,6 +202,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
             match primitives.TryGetValue(fullName tcref) with
             | true, shape -> shape
+            // a span that can only be read and covers its whole array is that array; slices are not there yet
+            | _ when fullName tcref = "System.ReadOnlySpan`1" -> Shape.Array args.Head
             | _ when tcref.IsUnionTycon -> Shape.Union(tcref, args)
             | _ when tcref.IsRecordTycon -> Shape.Record(tcref, args)
             | _ when tcref.IsFSharpException -> Shape.Exception

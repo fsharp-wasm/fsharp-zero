@@ -218,6 +218,7 @@ let private methodModules =
         yield "System.Int32", "Int32s"
         yield "System.Int64", "Int64s"
         yield "System.Double", "Doubles"
+        yield "System.Single", "Singles"
     ]
 
 /// the types of F# and .NET that a type of the library stands for: the library's name, then the other
@@ -3184,6 +3185,12 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "System.BitConverter", "Int64BitsToDouble", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretI64ToF64, x, WType.F64)
         | "System.String", "get_Chars", [ text; index ] -> WExpr.ArrayGet(text, index, WType.I32)
         | "System.Array", "get_Length", [ array ] -> WExpr.ArrayLen array
+        // `list.AddRange array` takes the array as a span since .NET 9
+        | "System.ReadOnlySpan`1", "op_Implicit", [ array ] when isArray1DTy g types[0] -> array
+        | "System.Collections.Generic.CollectionExtensions", "AddRange", [ list; span ] ->
+            let element = List.head (argsOfAppTy g types[1])
+            let items = this.Library("ArrayModule", "toSeq", [ element ], [ span ])
+            this.Library("ResizeArrays", "AddRange_q", [ element ], [ list; items ])
         // overlapping ranges are copied as if through a buffer, as `array.copy` does
         | "System.Array", "Copy", [ source; target; count ] -> effect (WExpr.ArrayCopy(target, i32 0, source, i32 0, count))
         | "System.Array", "Copy", [ source; sourceIndex; target; targetIndex; count ] ->

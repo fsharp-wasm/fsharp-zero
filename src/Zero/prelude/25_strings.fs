@@ -320,3 +320,10 @@ module Doubles =
     let IsPositiveInfinity_x (x: float) = x = System.Double.PositiveInfinity
     let IsNegativeInfinity_x (x: float) = x = System.Double.NegativeInfinity
     let IsFinite_x (x: float) = x - x = 0.0
+
+module Singles =
+    let IsNaN_x (x: float32) = x <> x
+    let IsInfinity_x (x: float32) = x - x <> 0.0f && x = x
+    let IsPositiveInfinity_x (x: float32) = x = System.Single.PositiveInfinity
+    let IsNegativeInfinity_x (x: float32) = x = System.Single.NegativeInfinity
+    let IsFinite_x (x: float32) = x - x = 0.0f

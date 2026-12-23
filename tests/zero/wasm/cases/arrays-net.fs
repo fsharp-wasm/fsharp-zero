@@ -24,6 +24,21 @@ let main _ =
 
     printfn "%d %d %d" queue.Count (queue.Dequeue()) (queue.Peek())
 
+    let list = ResizeArray [ 0 ]
+    list.AddRange [| 1; 2 |]
+    list.AddRange(seq { 3..4 })
+    printfn "%A %d" (List.ofSeq list) list.Count
+
+    for x in [ 1.0f; nanf; infinityf; -infinityf ] do
+        printf
+            "%b %b %b %b %b; "
+            (Single.IsNaN x)
+            (Single.IsInfinity x)
+            (Single.IsFinite x)
+            (Single.IsPositiveInfinity x)
+            (Single.IsNegativeInfinity x)
+
+    printfn ""
     let some = ValueSome 3
     let none: int voption = ValueNone
     printfn "%b %b %d %b" some.IsSome none.IsSome some.Value none.IsNone
