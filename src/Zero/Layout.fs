@@ -60,6 +60,93 @@ type Shape =
         | Float32 -> WType.F32
         | _ -> WType.F64
 
+/// The exception kinds, as the runtime library names them
+[<RequireQualifiedAccess>]
+module Kind =
+    [<Literal>]
+    let Failure = 0
+
+    [<Literal>]
+    let Argument = 1
+
+    [<Literal>]
+    let InvalidOperation = 2
+
+    [<Literal>]
+    let KeyNotFound = 3
+
+    [<Literal>]
+    let ArgumentNull = 4
+
+    [<Literal>]
+    let DivideByZero = 5
+
+    [<Literal>]
+    let InvalidCast = 6
+
+    [<Literal>]
+    let ArgumentOutOfRange = 7
+
+    [<Literal>]
+    let NotSupported = 8
+
+    [<Literal>]
+    let Overflow = 9
+
+    [<Literal>]
+    let NullReference = 10
+
+    [<Literal>]
+    let IndexOutOfRange = 11
+
+    [<Literal>]
+    let ObjectDisposed = 12
+
+    [<Literal>]
+    let Cancelled = 13
+
+    /// the .NET exceptions that are made of a message alone, and what each says when it is given none
+    let constructed =
+        dict [
+            "System.Exception", (Failure, "Exception of type 'System.Exception' was thrown.")
+            "System.ArgumentException", (Argument, "Value does not fall within the expected range.")
+            "System.InvalidOperationException",
+            (InvalidOperation, "Operation is not valid due to the current state of the object.")
+            "System.Collections.Generic.KeyNotFoundException",
+            (KeyNotFound, "The given key was not present in the dictionary.")
+            "System.NotSupportedException", (NotSupported, "Specified method is not supported.")
+            "System.NullReferenceException", (NullReference, "Object reference not set to an instance of an object.")
+            "System.InvalidCastException", (InvalidCast, "Specified cast is not valid.")
+            "System.DivideByZeroException", (DivideByZero, "Attempted to divide by zero.")
+            "System.OverflowException", (Overflow, "Arithmetic operation resulted in an overflow.")
+            "System.IndexOutOfRangeException", (IndexOutOfRange, "Index was outside the bounds of the array.")
+            "System.OperationCanceledException", (Cancelled, "The operation was canceled.")
+        ]
+
+    /// the .NET exception types the back end knows: the kinds each stands for (itself and what derives from it)
+    let types =
+        dict [
+            "System.ArgumentException", [ Argument; ArgumentNull; ArgumentOutOfRange ]
+            "System.ArithmeticException", [ DivideByZero; Overflow ]
+            "System.OverflowException", [ Overflow ]
+            "System.ArgumentNullException", [ ArgumentNull ]
+            "System.ArgumentOutOfRangeException", [ ArgumentOutOfRange ]
+            "System.InvalidOperationException", [ InvalidOperation; ObjectDisposed ]
+            "System.ObjectDisposedException", [ ObjectDisposed ]
+            "System.IndexOutOfRangeException", [ IndexOutOfRange ]
+            "System.OperationCanceledException", [ Cancelled ]
+            "System.Collections.Generic.KeyNotFoundException", [ KeyNotFound ]
+            "System.DivideByZeroException", [ DivideByZero ]
+            "System.InvalidCastException", [ InvalidCast ]
+            "System.NotSupportedException", [ NotSupported ]
+            "System.NullReferenceException", [ NullReference ]
+        ]
+
+    let ofType (fullName: string) =
+        match types.TryGetValue fullName with
+        | true, kinds -> Some kinds
+        | _ -> None
+
 let private primitives =
     dict [
         "System.Boolean", Shape.Int32(1, false)
@@ -78,17 +165,8 @@ let private primitives =
         "System.Double", Shape.Float64
         "System.String", Shape.String
         "System.Exception", Shape.Exception
-        "System.ArgumentException", Shape.Exception
-        "System.ArgumentNullException", Shape.Exception
-        "System.InvalidOperationException", Shape.Exception
-        "System.Collections.Generic.KeyNotFoundException", Shape.Exception
-        "System.DivideByZeroException", Shape.Exception
-        "System.ArithmeticException", Shape.Exception
-        "System.OverflowException", Shape.Exception
-        "System.InvalidCastException", Shape.Exception
-        "System.ArgumentOutOfRangeException", Shape.Exception
-        "System.NotSupportedException", Shape.Exception
-        "System.NullReferenceException", Shape.Exception
+        for name in Kind.types.Keys do
+            name, Shape.Exception
         "System.StringSplitOptions", Shape.Int32(32, true)
         "System.Object", Shape.Opaque
         "Microsoft.FSharp.Core.Unit", Shape.Int32(0, false)

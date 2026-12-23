@@ -95,6 +95,10 @@ module ResizeArrays =
     let Clear_ (list: ResizeArray<'T>) = list.Count <- 0
     let ToArray_ (list: ResizeArray<'T>) = ArrayModule.sub list.Items 0 list.Count
 
+    /// over the elements the list has now
+    let GetEnumerator_ (list: ResizeArray<'T>) =
+        Sequences.getEnumerator (Sequences.ofArray (ToArray_ list))
+
     let items (list: ResizeArray<'T>) : 'T list =
         let mutable result = []
 

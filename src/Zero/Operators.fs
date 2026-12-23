@@ -8,63 +8,6 @@ open WasmGc.Core.AST
 open FSharp.Zero.Wasm.Layout
 open FSharp.Zero.Wasm.Ir
 
-/// The exception kinds, as the runtime library names them
-[<RequireQualifiedAccess>]
-module Kind =
-    [<Literal>]
-    let Failure = 0
-
-    [<Literal>]
-    let Argument = 1
-
-    [<Literal>]
-    let InvalidOperation = 2
-
-    [<Literal>]
-    let KeyNotFound = 3
-
-    [<Literal>]
-    let ArgumentNull = 4
-
-    [<Literal>]
-    let DivideByZero = 5
-
-    [<Literal>]
-    let InvalidCast = 6
-
-    [<Literal>]
-    let ArgumentOutOfRange = 7
-
-    [<Literal>]
-    let NotSupported = 8
-
-    [<Literal>]
-    let Overflow = 9
-
-    [<Literal>]
-    let NullReference = 10
-
-    /// the .NET exception types the back end knows: the kinds each stands for (itself and what derives from it)
-    let types =
-        dict [
-            "System.ArgumentException", [ Argument; ArgumentNull; ArgumentOutOfRange ]
-            "System.ArithmeticException", [ DivideByZero; Overflow ]
-            "System.OverflowException", [ Overflow ]
-            "System.ArgumentNullException", [ ArgumentNull ]
-            "System.ArgumentOutOfRangeException", [ ArgumentOutOfRange ]
-            "System.InvalidOperationException", [ InvalidOperation ]
-            "System.Collections.Generic.KeyNotFoundException", [ KeyNotFound ]
-            "System.DivideByZeroException", [ DivideByZero ]
-            "System.InvalidCastException", [ InvalidCast ]
-            "System.NotSupportedException", [ NotSupported ]
-            "System.NullReferenceException", [ NullReference ]
-        ]
-
-    let ofType (fullName: string) =
-        match types.TryGetValue fullName with
-        | true, kinds -> Some kinds
-        | _ -> None
-
 /// wraps a result of `byte`, `int16` and the like back into its range
 let normalize (bits: int) (signed: bool) (e: WExpr) =
     match bits with

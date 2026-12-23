@@ -179,6 +179,15 @@ module FSharpMap =
     let get_Values (map: MapOf<'K, 'V>) = MapModule.values map
     let ContainsKey (map: MapOf<'K, 'V>) (key: 'K) = MapModule.containsKey key map
     let TryFind (map: MapOf<'K, 'V>) (key: 'K) = MapModule.tryFind key map
+
+    let TryGetValue (map: MapOf<'K, 'V>) (key: 'K, value: 'V ref) =
+        match MapModule.tryFind key map with
+        | Some found ->
+            value.Value <- found
+            true
+        // unlike `Dictionary`, FSharp.Core's map leaves `value` as it was
+        | None -> false
+
     let Add (map: MapOf<'K, 'V>) (key: 'K, value: 'V) = MapModule.add key value map
     let Remove (map: MapOf<'K, 'V>) (key: 'K) = MapModule.remove key map
 

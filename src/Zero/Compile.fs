@@ -128,15 +128,64 @@ let private addressed (g: TcGlobals) (found: HashSet<Stamp>) (expr: Expr) =
 
     FoldExpr folder () expr
 
-let private localName (v: Val) =
-    let name = $"{v.LogicalName}_{v.Stamp}"
-    if v.IsMutable then mutableName name else name
-
 let rec private strip (e: Expr) =
     match e with
     | Expr.Link r -> strip r.Value
     | Expr.DebugPoint(_, inner) -> strip inner
     | _ -> e
+
+let rec private stripCoerce (e: Expr) =
+    match strip e with
+    | Expr.Op(TOp.Coerce, _, [ e ], _) -> stripCoerce e
+    | e -> e
+
+/// The text of a string literal
+let private literalString (e: Expr) =
+    match stripDebugPoints e with
+    | Expr.Const(Const.String text, _, _) -> Some text
+    | _ -> None
+
+/// There are no cultures: an argument that asks for the invariant one, or for none, is left out of the call
+let private withoutCulture (method: ILMethodRef) (arguments: Expr list) =
+    let takesCulture (ty: ILType) =
+        match ty with
+        | ILType.Boxed spec ->
+            match spec.TypeRef.FullName with
+            | "System.IFormatProvider"
+            | "System.Globalization.CultureInfo" -> true
+            | _ -> false
+        | _ -> false
+
+    let invariant (e: Expr) =
+        match stripDebugPoints (stripCoerce e) with
+        | Expr.Op(TOp.ILCall(ilMethRef = property), _, [], _) -> property.Name = "get_InvariantCulture"
+        | Expr.Const(Const.Zero, _, _) -> true
+        | _ -> false
+
+    let receivers = arguments.Length - method.ArgTypes.Length
+
+    if receivers < 0 || not (List.exists takesCulture method.ArgTypes) then
+        method, arguments
+    else
+        let ownArguments = List.skip receivers arguments
+
+        let kept =
+            List.zip method.ArgTypes ownArguments
+            |> List.filter (fun (ty, e) -> not (takesCulture ty && invariant e))
+
+        ILMethodRef.Create(
+            method.DeclaringTypeRef,
+            method.CallingConv,
+            method.Name,
+            method.GenericArity,
+            List.map fst kept,
+            method.ReturnType
+        ),
+        List.take receivers arguments @ List.map snd kept
+
+let private localName (v: Val) =
+    let name = $"{v.LogicalName}_{v.Stamp}"
+    if v.IsMutable then mutableName name else name
 
 /// how deep the type arguments of a type nest
 let rec private nesting (g: TcGlobals) (ty: TType) : int =
@@ -150,11 +199,6 @@ let rec private nesting (g: TcGlobals) (ty: TType) : int =
 /// the type parameters in scope
 let private enclosing (env: Env) : Typars =
     env.Types |> List.map fst |> List.distinctBy _.Stamp
-
-let rec private stripCoerce (e: Expr) =
-    match strip e with
-    | Expr.Op(TOp.Coerce, _, [ e ], _) -> stripCoerce e
-    | e -> e
 
 let private isFloating (e: WExpr) =
     match exprWType e with
@@ -271,6 +315,7 @@ let private libraryTypes =
         "System.Text.StringBuilder", "StringBuilder", "StringBuilders"
         "System.Lazy`1", "Deferred`1", "Deferreds"
         "System.Collections.Generic.IEnumerator`1", "Enumerator`1", "Enumerators"
+        "System.Collections.Generic.List`1.Enumerator", "Enumerator`1", "Enumerators"
     ]
 
 let private methodModules =
@@ -803,6 +848,12 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             else
                 ValueNone
         | _ -> ValueNone
+
+    /// `List<T>.Enumerator`: a struct that changes itself in .NET and an object here, so its address is the object
+    member private _.IsEnumeratorStruct(ty: TType) =
+        match stripTyEqns g ty with
+        | TType_app(tcref, _, _) -> fullName tcref = "System.Collections.Generic.List`1.Enumerator"
+        | _ -> false
 
     member private this.CellOfExpr(env: Env, e: Expr) =
         match stripDebugPoints e with
@@ -2040,8 +2091,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | _, "isNull", [ a ] -> WExpr.RefIsNull a
         | _, "op_Dereference", [ cell ] -> WExpr.StructGet(cell, 0, resultType ())
         | _, "op_ColonEquals", [ cell; value ] -> effect (WExpr.StructSet(cell, 0, value))
-        // an enum is its number
+        // an enum is its number, and a measure is nothing at run time
         | _, ("enum" | "EnumOfValue" | "EnumToValue"), [ value ] -> value
+        | "LanguagePrimitives", _, [ value ] when name.EndsWith("WithMeasure", StringComparison.Ordinal) -> value
         | _, "ref", [ value ] -> WExpr.StructNew(layout.RecordType(this.RefCell(result, m)), [ value ], resultType ())
         | _, ("incr" | "decr"), [ cell ] ->
             ir.Bind(
@@ -3122,6 +3174,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             not vref.IsMutable
             || vref.LogicalName = "copyOfStruct"
             || boxed.Contains vref.Deref.Stamp
+            || this.IsEnumeratorStruct vref.Type
             || this.ReadsStruct(env, whole)
             ->
             this.Expr(env, exprForValRef m vref)
@@ -3254,6 +3307,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// The .NET methods that F# code reaches directly
     member private this.Method(env: Env, method: ILMethodRef, arguments: Expr list, result: TType, m: range) : WExpr =
         let inner = notTail env
+        let method, arguments = withoutCulture method arguments
         // `System.Array`'s methods take any array as their base class; here each keeps its own type
         let arguments =
             if method.DeclaringTypeRef.FullName = "System.Array" then
@@ -3339,6 +3393,30 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         match owner, method.Name, values with
         | "System.Object", ".ctor", [] -> unitValue
         | "System.Object", "GetHashCode", [ value ] -> ops.Hash(m, types.Head, value)
+        | "System.String", "Concat", _ when types |> List.forall (isStringTy g) ->
+            let strings = layout.ArrayTypeOf stringType
+
+            this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, values, WType.Ref(strings, true)) ])
+        | "System.String", "Concat", [ parts ] when isArray1DTy g types[0] && isStringTy g (destArrayTy g types[0]) ->
+            this.Runtime("concatAll", [ parts ])
+        // a number's own `ToString()`: asked with the invariant culture, it comes here without it
+        | ("System.SByte" | "System.Byte" | "System.Int16" | "System.UInt16" | "System.Int32" | "System.UInt32" | "System.Int64" | "System.UInt64" | "System.Single" | "System.Double" | "System.Char" | "System.Boolean"),
+          "ToString",
+          [ value ] when method.ArgTypes.IsEmpty -> printer.Text(m, types.Head, value)
+        // `n.ToString "D5"`: what the hole `{n:D5}` of an interpolated string writes
+        | ("System.Int32" | "System.Int64" | "System.UInt32" | "System.UInt64" | "System.Double" | "System.Single"),
+          "ToString",
+          [ value; _ ] when (literalString arguments.Tail.Head).IsSome ->
+            let hole: Format.Hole =
+                {
+                    Kind = 'P'
+                    Flags = 0
+                    Width = 0
+                    Precision = None
+                    Net = (literalString arguments.Tail.Head).Value
+                }
+
+            this.Hole(hole, types.Head, value, m)
         | _ when (this.MethodModule(method, types)).IsSome ->
             this.LibraryMethod((this.MethodModule(method, types)).Value, method, types, result, values, m)
         | "System.Object", "ToString", [ value ] -> printer.Text(m, types.Head, value)
@@ -3435,28 +3513,27 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             let element = destArrayTy g types[0]
             this.Library("ArrayModule", "fill", [ element ], [ array; start; count; defaultOf (layout.WType element) ])
         | "System.Exception", "get_Message", [ exn ] -> WExpr.StructGet(exn, 1, stringType)
-        | "System.String", "Concat", _ when types |> List.forall (isStringTy g) ->
-            let strings = layout.ArrayTypeOf stringType
-
-            this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, values, WType.Ref(strings, true)) ])
-        | "System.String", "Concat", [ parts ] when isArray1DTy g types[0] && isStringTy g (destArrayTy g types[0]) ->
-            this.Runtime("concatAll", [ parts ])
-        | "System.Exception", ".ctor", [ message ] -> newException Kind.Failure message
-        | "System.ArgumentException", ".ctor", [ message ] -> newException Kind.Argument message
-        | "System.ArgumentException", ".ctor", [ message; parameter ] ->
-            newException Kind.Argument (this.AboutParameter(message, parameter))
+        // of one string, these take the name of what is wrong and not the message
         | "System.ArgumentNullException", ".ctor", [ parameter ] ->
             newException Kind.ArgumentNull (this.AboutParameter(ir.Literal "Value cannot be null.", parameter))
+        | "System.ArgumentOutOfRangeException", ".ctor", [ parameter ] ->
+            let message = ir.Literal "Specified argument was out of the range of valid values."
+            newException Kind.ArgumentOutOfRange (this.AboutParameter(message, parameter))
+        | "System.ObjectDisposedException", ".ctor", [ name ] ->
+            let text = ir.Literal "Cannot access a disposed object.\nObject name: '"
+            let parts = [ text; name; ir.Literal "'." ]
+            let strings = layout.ArrayTypeOf stringType
+            let message = this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ])
+            newException Kind.ObjectDisposed message
+        | "System.ArgumentException", ".ctor", [ message; parameter ] ->
+            newException Kind.Argument (this.AboutParameter(message, parameter))
         | "System.ArgumentOutOfRangeException", ".ctor", [ parameter; message ] ->
             newException Kind.ArgumentOutOfRange (this.AboutParameter(message, parameter))
-        | "System.InvalidOperationException", ".ctor", [ message ] -> newException Kind.InvalidOperation message
-        | "System.NotSupportedException", ".ctor", [ message ] -> newException Kind.NotSupported message
-        | "System.NullReferenceException", ".ctor", [] ->
-            newException Kind.NullReference (ir.Literal "Object reference not set to an instance of an object.")
-        | "System.OverflowException", ".ctor", [] ->
-            newException Kind.Overflow (ir.Literal "Arithmetic operation resulted in an overflow.")
-        | "System.Collections.Generic.KeyNotFoundException", ".ctor", [ message ] ->
-            newException Kind.KeyNotFound message
+        | _, ".ctor", [] when Kind.constructed.ContainsKey owner ->
+            let kind, message = Kind.constructed[owner]
+            newException kind (ir.Literal message)
+        | _, ".ctor", [ message ] when Kind.constructed.ContainsKey owner ->
+            newException (fst Kind.constructed[owner]) message
         | _ ->
             ignore result
             unsupported m "the .NET method %s.%s" owner method.Name

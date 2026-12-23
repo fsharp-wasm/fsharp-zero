@@ -71,6 +71,14 @@ module Chars =
     let IsLetter_c (c: char) = IsUpper_c c || IsLower_c c || c = 'ß' || c = 'ª' || c = 'º' || c = 'µ'
     let IsLetterOrDigit_c (c: char) = IsLetter_c c || IsDigit_c c
 
+    // `Char.IsDigit(text, at)`
+    let IsDigit_si (text: string) (at: int) = IsDigit_c text.[at]
+    let IsWhiteSpace_si (text: string) (at: int) = IsWhiteSpace_c text.[at]
+    let IsUpper_si (text: string) (at: int) = IsUpper_c text.[at]
+    let IsLower_si (text: string) (at: int) = IsLower_c text.[at]
+    let IsLetter_si (text: string) (at: int) = IsLetter_c text.[at]
+    let IsLetterOrDigit_si (text: string) (at: int) = IsLetterOrDigit_c text.[at]
+
 module Strings =
     let CompareOrdinal_ss (first: string) (second: string) = Runtime.compareStrings first second
 
@@ -149,6 +157,24 @@ module Strings =
 
     let EndsWith_sx (text: string) (part: string) (comparison: System.StringComparison) =
         EndsWith_s (folded comparison text) (folded comparison part)
+
+    // of `count` characters from `from` on: what is found has to fit into them
+    let IndexOf_sii (text: string) (part: string) (from: int) (count: int) =
+        IndexOf_si (text.Substring(0, from + count)) part from
+
+    let IndexOf_cii (text: string) (c: char) (from: int) (count: int) =
+        IndexOf_ci (text.Substring(0, from + count)) c from
+
+    let IndexOf_sx (text: string) (part: string) (comparison: System.StringComparison) =
+        IndexOf_s (folded comparison text) (folded comparison part)
+
+    let IndexOf_six (text: string) (part: string) (from: int) (comparison: System.StringComparison) =
+        IndexOf_si (folded comparison text) (folded comparison part) from
+
+    let IndexOf_siix (text: string) (part: string) (from: int) (count: int) (comparison: System.StringComparison) =
+        IndexOf_sii (folded comparison text) (folded comparison part) from count
+
+    let Concat_q (parts: Sequence<string>) = StringModule.concat "" parts
 
     let StartsWith_c (text: string) (c: char) = text.Length > 0 && text.[0] = c
     let EndsWith_c (text: string) (c: char) = text.Length > 0 && text.[text.Length - 1] = c

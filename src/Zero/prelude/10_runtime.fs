@@ -277,6 +277,9 @@ let private exceptionName (kind: int) =
     | 8 -> "System.NotSupportedException"
     | 9 -> "System.OverflowException"
     | 10 -> "System.NullReferenceException"
+    | 11 -> "System.IndexOutOfRangeException"
+    | 12 -> "System.ObjectDisposedException"
+    | 13 -> "System.OperationCanceledException"
     | _ -> "System.Exception"
 
 /// what .NET prints for an exception nobody caught, and its exit code on Unix

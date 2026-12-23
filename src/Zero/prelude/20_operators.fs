@@ -10,6 +10,7 @@ module Operators =
     let op_PipeLeft2 (f: 'a -> 'b -> 'c) (first: 'a, second: 'b) : 'c = f first second
     let op_PipeLeft3 (f: 'a -> 'b -> 'c -> 'd) (first: 'a, second: 'b, third: 'c) : 'd = f first second third
     let seq (source: Sequence<'a>) = source
+
     let defaultArg (value: 'a option) (fallback: 'a) = match value with Some x -> x | None -> fallback
     let defaultValueArg (value: 'a voption) (fallback: 'a) = match value with ValueSome x -> x | ValueNone -> fallback
     let fst (first: 'a, _: 'b) = first
@@ -54,6 +55,8 @@ module Operators =
         | _ -> value
 
     let (|Failure|_|) (error: exn) = if Wasm.exceptionKind error = 0 then Some error.Message else None
+
+    let Failure (message: string) : exn = System.Exception message
 
     let inline pown (x: ^T) (n: int) =
         let mutable result = LanguagePrimitives.GenericOne< ^T >
