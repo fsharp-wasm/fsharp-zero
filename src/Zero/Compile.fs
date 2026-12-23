@@ -3386,13 +3386,12 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
         if v.LogicalName = ".cctor" && not isLibrary then
             // the static state of a type: set where the type is declared, as for the values of a module
-            if not typars.IsEmpty then
-                unsupported v.Range "static state in a generic type"
-
             functions[identity g v] <- fn
 
             initialisers.Add(fun () ->
-                if mode = Start.Evaluate then
+                if not typars.IsEmpty then
+                    unsupported v.Range "static state in a generic type"
+                elif mode = Start.Evaluate then
                     WExpr.Nop
                 else
                     effect ((this.CalleeOf(this.EmptyEnv, fn, [])).Invoke false [ unitValue ]))
