@@ -79,7 +79,9 @@ let private identity (g: TcGlobals) (v: Val) : string =
         $"{fullName entity}::{v.LogicalName}::{ty}{place}"
     | ParentNone -> string v.Stamp
 
-let private localName (v: Val) = $"{v.LogicalName}_{v.Stamp}"
+let private localName (v: Val) =
+    let name = $"{v.LogicalName}_{v.Stamp}"
+    if v.IsMutable then mutableName name else name
 
 let rec private strip (e: Expr) =
     match e with

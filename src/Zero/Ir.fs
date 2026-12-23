@@ -41,6 +41,12 @@ let defaultOf (ty: WType) =
     | WType.Ref(index, _) -> WExpr.Const(WConst.Null(WType.Ref(index, true)))
     | other -> WExpr.Const(WConst.Null other)
 
+/// the marker of locals that are written again, so that reading one is not the same as holding its value
+[<Literal>]
+let private mutableMarker = "mut!"
+
+let mutableName (name: string) = mutableMarker + name
+
 type ModuleBuilder() =
     let functions = ResizeArray<WFuncDecl>()
     let globals = ResizeArray<WGlobalDecl>()
@@ -86,7 +92,7 @@ type ModuleBuilder() =
     /// Reads `value` through a local, so that it is evaluated once however often `use'` reads it
     member this.Bind(value: WExpr, use': WExpr -> WExpr) =
         match value with
-        | WExpr.LocalGet _
+        | WExpr.LocalGet(name, _) when not (name.StartsWith mutableMarker) -> use' value
         | WExpr.Const _ -> use' value
         | _ ->
             let name = this.Fresh "v"
