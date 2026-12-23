@@ -71,6 +71,12 @@ module Sequences =
 
     let getEnumerator (source: Sequence<'a>) = Enumerator<'a>(source.Start())
 
+    /// a type of the program that is a sequence, by what its `GetEnumerator` gives
+    let ofOwn (start: 'source -> Enumerator<'a>) (source: 'source) : Sequence<'a> =
+        make (fun () ->
+            let items = start source
+            fun () -> if items.Advance() then Some items.Current else None)
+
     let iterate (f: 'a -> unit) (source: Sequence<'a>) =
         let next = source.Start()
         let mutable more = true

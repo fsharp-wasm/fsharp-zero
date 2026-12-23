@@ -1853,6 +1853,34 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             Some(mkListTy g element, fun value -> this.Library(methods, "items", args, [ value ]))
         | None -> this.Collection ty
 
+    /// `IEnumerable<'T>` and its element, if `ty` is a class of the program that implements it
+    member private _.EnumeratedBy(ty: TType) : (TType * TType) option =
+        match stripTyEqns g ty with
+        | TType_app(tcref, args, _) when tcref.IsFSharpObjectModelTycon && not tcref.IsFSharpInterfaceTycon ->
+            tcref.ImmediateInterfaceTypesOfFSharpTycon
+            |> List.tryPick (fun implemented ->
+                let implemented = instType (mkTyparInst tcref.Typars args) implemented
+
+                match stripTyEqns g implemented with
+                | TType_app(iface, [ element ], _) when fullName iface = "System.Collections.Generic.IEnumerable`1" ->
+                    Some(implemented, element)
+                | _ -> None)
+        | _ -> None
+
+    /// such an object as the library's sequence, which asks it for an enumerator each time it is run through
+    member private this.OwnSequence(value: WExpr, actual: TType, (enumerable: TType, element: TType)) : WExpr =
+        let enumerator =
+            TType_app(redirected["System.Collections.Generic.IEnumerator`1"], [ element ], g.knownWithoutNull)
+
+        // a method that takes unit has no argument in .NET, and one here
+        let slot =
+            this.ObjectSlot(layout.Key enumerable, "GetEnumerator", [ WType.I32 ], layout.WType enumerator)
+
+        let start =
+            this.Closure(actual, enumerator, [], fun _ source -> objects.Dispatch(slot, source, [ unitValue ], false))
+
+        this.Library("Sequences", "ofOwn", [ actual; element ], [ start; value ])
+
     /// F# passes a list, an array or a string where a sequence is expected, often without saying so in the tree
     member private this.Adapt(value: WExpr, actual: TType, formal: TType) : WExpr =
         let actual = if isByrefTy g actual then destByrefTy g actual else actual
@@ -1865,6 +1893,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 value
         elif this.IsSequence actual then
             value
+        elif (this.EnumeratedBy actual).IsSome then
+            this.OwnSequence(value, actual, (this.EnumeratedBy actual).Value)
         else
             let value, actual =
                 match this.Entries actual with
@@ -2456,7 +2486,13 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | Expr.Sequential(first, second, ThenDoSeq, _) ->
             let env = notTail env
 
-            ir.Bind(this.Expr(env, first), fun value -> andThen [ this.Expr(env, second) ] value)
+            // a constructor that goes on after it has its object from another one: what follows calls it `this`
+            ir.Bind(
+                this.Expr(env, first),
+                fun value ->
+                    let env = { env with Self = env.Self |> Option.orElse (Some value) }
+                    andThen [ this.Expr(env, second) ] value
+            )
         | Expr.Lambda(_, _, _, vals, body, _, _) -> this.Lambda(env, vals, body)
         | CompiledForEachExpr g (sourceType, source, x, body, _) ->
             this.ForEach(env, this.Instantiate(env, sourceType), source, x, body)
@@ -2893,7 +2929,12 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         let sourceType, compiled =
             match this.Entries sourceType with
             | Some(items, convert) -> items, (fun () -> convert (this.Expr(env, source)))
-            | None -> sourceType, (fun () -> this.Expr(env, source))
+            | None ->
+                match this.EnumeratedBy sourceType with
+                | Some(_, element as enumerable) ->
+                    mkSeqTy g element,
+                    (fun () -> this.OwnSequence(this.Expr(env, source), sourceType, enumerable))
+                | None -> sourceType, (fun () -> this.Expr(env, source))
 
         // a range of int32 with a step known to be non-zero is a counting loop; any other is a sequence
         let constantStep (bounds: Expr list) =
@@ -3242,6 +3283,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 | _ -> unsupported m "inline IL"
 
             match instruction, stack with
+            // `this`, as F#'s constructors with `as this` ask for it
+            | I_ldarg 0us, _ when env.Self.IsSome -> (env.Self.Value, returns.Head) :: stack
             | I_ldelema _, (index, _) :: (array, _) :: rest when
                 (match returns with
                  | [ address ] -> isByrefTy g address && isImmutableStruct g (destByrefTy g address)
