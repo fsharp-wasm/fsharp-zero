@@ -420,16 +420,21 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
             unions[key] <- layout
 
-            cases
-            |> List.iteri (fun i case ->
-                let fields = this.CaseTypes(tcref, args, case) |> List.map this.WType
+            try
+                cases
+                |> List.iteri (fun i case ->
+                    let fields = this.CaseTypes(tcref, args, case) |> List.map this.WType
 
-                if not fields.IsEmpty then
-                    // the tail of a list cell is written once more by the library, which appends to lists it has just built
-                    let isTail i = i = 1 && tyconRefEq g tcref g.list_tcr_canon
-                    let fieldDefs = [ for i, ty in List.indexed fields -> field $"_{i}" ty (isTail i) ]
-                    let index = add $"{tcref.LogicalName}_{case.LogicalName}" (WTypeDef.Struct(tag :: fieldDefs, Some baseIndex))
-                    layout.Cases[i] <- index, fields)
+                    if not fields.IsEmpty then
+                        // the tail of a list cell is written once more by the library, which appends to lists it has just built
+                        let isTail i = i = 1 && tyconRefEq g tcref g.list_tcr_canon
+                        let fieldDefs = [ for i, ty in List.indexed fields -> field $"_{i}" ty (isTail i) ]
+                        let index = add $"{tcref.LogicalName}_{case.LogicalName}" (WTypeDef.Struct(tag :: fieldDefs, Some baseIndex))
+                        layout.Cases[i] <- index, fields)
+            with _ ->
+                // a survey goes on after a type that has no layout: nothing may find this one half made
+                unions.Remove key |> ignore
+                reraise ()
 
             layout
 
