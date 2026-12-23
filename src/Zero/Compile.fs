@@ -1576,6 +1576,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 | "System.Int32"
                 | "System.StringSplitOptions" -> "i"
                 | "System.Collections.Generic.IEnumerable`1" -> "q"
+                | "System.Collections.Generic.IEqualityComparer`1" -> "e"
+                | "System.Collections.Generic.IComparer`1" -> "o"
                 | "System.Comparison`1"
                 | "System.Predicate`1"
                 | "System.Converter`2" -> "f"

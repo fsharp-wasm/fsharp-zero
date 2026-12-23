@@ -21,7 +21,9 @@ type Dictionary<'K, 'V> =
       /// slots ever taken, the freed ones among them
       mutable Filled: int
       mutable Free: int
-      mutable Freed: int }
+      mutable Freed: int
+      /// None for the structural equality and hash of the key, which then cost no call through a comparer
+      Comparer: System.Collections.Generic.IEqualityComparer<'K> option }
 
 type HashSet<'T> = { Table: Dictionary<'T, unit> }
 
@@ -178,28 +180,66 @@ module ResizeArrays =
     let private replace (list: ResizeArray<'T>) (items: 'T[]) = ArrayModule.blit items 0 list.Items 0 list.Count
     let Sort_ (list: ResizeArray<'T>) = replace list (ArrayModule.sort (ToArray_ list))
     let Sort_f (list: ResizeArray<'T>) (compareWith: 'T -> 'T -> int) = replace list (ArrayModule.sortWith compareWith (ToArray_ list))
+
+    let Sort_o (list: ResizeArray<'T>) (comparer: System.Collections.Generic.IComparer<'T>) =
+        Sort_f list (fun a b -> comparer.Compare(a, b))
     let Reverse_ (list: ResizeArray<'T>) = replace list (ArrayModule.rev (ToArray_ list))
 
+module HashIdentity =
+    let Structural<'T when 'T: equality> : System.Collections.Generic.IEqualityComparer<'T> =
+        { new System.Collections.Generic.IEqualityComparer<'T> with
+            member _.Equals(a, b) = a = b
+            member _.GetHashCode a = hash a }
+
+    let FromFunctions (hashOf: 'T -> int) (same: 'T -> 'T -> bool) : System.Collections.Generic.IEqualityComparer<'T> =
+        { new System.Collections.Generic.IEqualityComparer<'T> with
+            member _.Equals(a, b) = same a b
+            member _.GetHashCode a = hashOf a }
+
+module ComparisonIdentity =
+    let FromFunction (order: 'T -> 'T -> int) : System.Collections.Generic.IComparer<'T> =
+        { new System.Collections.Generic.IComparer<'T> with
+            member _.Compare(a, b) = order a b }
+
+    let Structural<'T when 'T: comparison> : System.Collections.Generic.IComparer<'T> = FromFunction compare
+
 module Dictionaries =
-    let private empty (capacity: int) : Dictionary<'K, 'V> =
+    let private empty (capacity: int) comparer : Dictionary<'K, 'V> =
         { Buckets = Array.zeroCreate capacity
           Slots = Array.zeroCreate capacity
           Filled = 0
           Free = -1
-          Freed = 0 }
+          Freed = 0
+          Comparer = comparer }
 
-    let New_ () : Dictionary<'K, 'V> = empty 4
-    let New_i (capacity: int) : Dictionary<'K, 'V> = empty (if capacity > 4 then capacity else 4)
+    let private atLeast (capacity: int) = if capacity > 4 then capacity else 4
+
+    let New_ () : Dictionary<'K, 'V> = empty 4 None
+    let New_i (capacity: int) : Dictionary<'K, 'V> = empty (atLeast capacity) None
+    let New_e (comparer: System.Collections.Generic.IEqualityComparer<'K>) : Dictionary<'K, 'V> = empty 4 (Some comparer)
+
+    let New_ie (capacity: int) (comparer: System.Collections.Generic.IEqualityComparer<'K>) : Dictionary<'K, 'V> =
+        empty (atLeast capacity) (Some comparer)
+
+    let private hashOf (table: Dictionary<'K, 'V>) (key: 'K) =
+        match table.Comparer with
+        | None -> hash key
+        | Some comparer -> comparer.GetHashCode key
+
+    let private same (table: Dictionary<'K, 'V>) (a: 'K) (b: 'K) =
+        match table.Comparer with
+        | None -> a = b
+        | Some comparer -> comparer.Equals(a, b)
 
     // a bucket holds the slot's number plus one, so that 0 is empty
     let private bucket (table: Dictionary<'K, 'V>) (hash: int) =
         (hash &&& 2147483647) % table.Buckets.Length
 
     let private find (table: Dictionary<'K, 'V>) (key: 'K) =
-        let h = hash key
+        let h = hashOf table key
         let mutable i = table.Buckets.[bucket table h] - 1
 
-        while i >= 0 && not (table.Slots.[i].Hash = h && table.Slots.[i].Key = key) do
+        while i >= 0 && not (table.Slots.[i].Hash = h && same table table.Slots.[i].Key key) do
             i <- table.Slots.[i].Next
 
         i
@@ -230,7 +270,7 @@ module Dictionaries =
                 table.Filled <- table.Filled + 1
                 table.Filled - 1
 
-        table.Slots.[i] <- { Hash = hash key; Next = -1; Key = key; Value = value; Used = true }
+        table.Slots.[i] <- { Hash = hashOf table key; Next = -1; Key = key; Value = value; Used = true }
         link table i
 
     let set_Item_xx (table: Dictionary<'K, 'V>) (key: 'K) (value: 'V) =
@@ -266,12 +306,12 @@ module Dictionaries =
             true
 
     let Remove_x (table: Dictionary<'K, 'V>) (key: 'K) =
-        let h = hash key
+        let h = hashOf table key
         let b = bucket table h
         let mutable previous = -1
         let mutable i = table.Buckets.[b] - 1
 
-        while i >= 0 && not (table.Slots.[i].Hash = h && table.Slots.[i].Key = key) do
+        while i >= 0 && not (table.Slots.[i].Hash = h && same table table.Slots.[i].Key key) do
             previous <- i
             i <- table.Slots.[i].Next
 
@@ -310,6 +350,7 @@ module Dictionaries =
 
 module HashSets =
     let New_ () : HashSet<'T> = { Table = Dictionaries.New_ () }
+    let New_e (comparer: System.Collections.Generic.IEqualityComparer<'T>) : HashSet<'T> = { Table = Dictionaries.New_e comparer }
 
     let Add_x (set: HashSet<'T>) (item: 'T) = Dictionaries.TryAdd_xx set.Table item ()
     let Contains_x (set: HashSet<'T>) (item: 'T) = Dictionaries.ContainsKey_x set.Table item
@@ -322,10 +363,14 @@ module HashSets =
         for item in Sequences.toArray others do
             Add_x set item |> ignore
 
-    let New_q (items: Sequence<'T>) : HashSet<'T> =
-        let set: HashSet<'T> = New_ ()
+    let private filled (set: HashSet<'T>) (items: Sequence<'T>) =
         UnionWith_q set items
         set
+
+    let New_q (items: Sequence<'T>) : HashSet<'T> = filled (New_ ()) items
+
+    let New_qe (items: Sequence<'T>) (comparer: System.Collections.Generic.IEqualityComparer<'T>) : HashSet<'T> =
+        filled (New_e comparer) items
 
 module Queues =
     let New_ () : Queue<'T> = { Ring = Array.zeroCreate 4; Head = 0; Size = 0 }
@@ -449,3 +494,8 @@ module ExtraTopLevelOperators =
 
 module LanguagePrimitives =
     let PhysicalEquality (a: 'T) (b: 'T) = System.Object.ReferenceEquals(box a, box b)
+
+    let FastGenericComparer<'T when 'T: comparison> : System.Collections.Generic.IComparer<'T> = ComparisonIdentity.Structural<'T>
+
+    let FastGenericEqualityComparer<'T when 'T: equality> : System.Collections.Generic.IEqualityComparer<'T> =
+        HashIdentity.Structural<'T>
