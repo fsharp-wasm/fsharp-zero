@@ -441,7 +441,28 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
     /// The struct of one closure: the code and what it captured.  `captureMutable` for the members of a recursive group.
     member this.ClosureType(signature: Signature, captures: WType list, captureMutable: bool) : int =
-        getOrAdd $"env:{signature.Base}:{captureMutable}:{wTypesKey captures}" "env" (fun () ->
-            let code = field "code" (WType.Ref(signature.FuncType, true)) false
+        this.Environment(signature.Base, [ signature.FuncType ], captures, captureMutable)
+
+    /// the struct of one closure: the code pointers its base declares, then what it captured
+    member this.Environment(parent: int, codes: int list, captures: WType list, captureMutable: bool) : int =
+        let pointers = codes |> List.map string |> String.concat ","
+
+        getOrAdd $"env:{parent}:{pointers}:{captureMutable}:{wTypesKey captures}" "env" (fun () ->
             let captured = [ for i, ty in List.indexed captures -> field $"c{i}" ty captureMutable ]
-            WTypeDef.Struct(code :: captured, Some signature.Base))
+            WTypeDef.Struct(this.CodeFields codes @ captured, Some parent))
+
+    member private _.CodeFields(codes: int list) =
+        codes |> List.mapi (fun i code -> field $"code{i}" (WType.Ref(code, true)) false)
+
+    /// Closures of a function that returns a function have a second entry which takes both arguments at once, as
+    /// `InvokeFast` does under .NET: the type of that code, and the base of those closures
+    member this.Uncurried(outer: Signature, inner: Signature) : struct (int * int) =
+        let code =
+            getOrAdd $"code2:{wTypeKey outer.Argument}>{wTypeKey inner.Argument}>{wTypeKey inner.Result}" "code" (fun () ->
+                WTypeDef.Func([ WType.Ref(AnyFnTypeIdx, false); outer.Argument; inner.Argument ], inner.Result))
+
+        let baseType =
+            getOrAdd $"closure2:{outer.Base}:{code}" "closure" (fun () ->
+                WTypeDef.Struct(this.CodeFields [ outer.FuncType; code ], Some outer.Base))
+
+        struct (code, baseType)

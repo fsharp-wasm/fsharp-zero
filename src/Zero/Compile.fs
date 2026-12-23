@@ -310,54 +310,121 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
 
     // ── closures and calls ───────────────────────────────────────────────────
 
-    /// A closure over `captures`; `body` receives the captured values and the argument inside the new function
-    member _.Closure(argument: TType, result: TType, captures: WExpr list, body: WExpr list -> WExpr -> WExpr) : WExpr =
-        let argumentType = layout.WType argument
-        let resultType = layout.WType result
-        let signature = layout.Signature(argumentType, resultType)
-        let captureTypes = captures |> List.map exprWType
-        let envType = layout.ClosureType(signature, captureTypes, false)
-        let envRef = WType.Ref(envType, true)
+    /// The function of a closure: the captured values are read from `self`, behind its code pointers
+    member private _.Code
+        (envType: int, codes: int, captureTypes: WType list, parameters: (string * WType) list, result: WType, body)
+        =
         let name = ir.Fresh "fn"
+        let self = "self", WType.Ref(AnyFnTypeIdx, false)
         let locals = captureTypes |> List.mapi (fun i ty -> $"c{i}", ty)
 
         let inner =
-            body [ for n, ty in locals -> WExpr.LocalGet(n, ty) ] (WExpr.LocalGet("arg", argumentType))
+            body [ for n, ty in locals -> WExpr.LocalGet(n, ty) ] [ for n, ty in parameters -> WExpr.LocalGet(n, ty) ]
 
         let inner =
             match locals with
             | [] -> inner
             | _ ->
+                let envRef = WType.Ref(envType, true)
                 let env = WExpr.LocalGet("env", envRef)
 
                 let bound =
                     List.foldBack
-                        (fun (i, (n, ty)) rest -> WExpr.Let(n, WExpr.StructGet(env, i + 1, ty), rest))
+                        (fun (i, (n, ty)) rest -> WExpr.Let(n, WExpr.StructGet(env, i + codes, ty), rest))
                         (List.indexed locals)
                         inner
 
-                WExpr.Let("env", WExpr.Cast(WExpr.LocalGet("self", WType.Ref(AnyFnTypeIdx, false)), envRef), bound)
+                WExpr.Let("env", WExpr.Cast(WExpr.LocalGet self, envRef), bound)
 
-        ir.AddFunction(name, [ "self", WType.Ref(AnyFnTypeIdx, false); "arg", argumentType ], resultType, inner)
-        WExpr.StructNew(envType, WExpr.FuncRef name :: captures, WType.Ref(AnyFnTypeIdx, true))
+        ir.AddFunction(name, self :: parameters, result, inner)
+        name
+
+    /// A closure over `captures`; `body` receives the captured values and the argument inside the new function
+    member this.Closure(argument: TType, result: TType, captures: WExpr list, body: WExpr list -> WExpr -> WExpr) : WExpr =
+        let argumentType = layout.WType argument
+        let resultType = layout.WType result
+        let signature = layout.Signature(argumentType, resultType)
+        let captureTypes = captures |> List.map exprWType
+        let envType = layout.ClosureType(signature, captureTypes, false)
+
+        let code =
+            this.Code(
+                envType,
+                1,
+                captureTypes,
+                [ "arg", argumentType ],
+                resultType,
+                fun bound arguments -> body bound arguments.Head
+            )
+
+        WExpr.StructNew(envType, WExpr.FuncRef code :: captures, WType.Ref(AnyFnTypeIdx, true))
+
+    /// A closure for `first -> second -> result`.  `body` takes both arguments; applied to one, the closure
+    /// keeps itself and that argument and calls the body when the second arrives
+    member this.Closure2
+        (first: TType, second: TType, result: TType, captures: WExpr list, body: WExpr list -> WExpr -> WExpr -> WExpr)
+        : WExpr =
+        let range = mkFunTy g second result
+        let outer = layout.Signature(layout.WType first, layout.WType range)
+        let inner = layout.Signature(layout.WType second, layout.WType result)
+        let struct (code2Type, baseType) = layout.Uncurried(outer, inner)
+        let captureTypes = captures |> List.map exprWType
+        let envType = layout.Environment(baseType, [ outer.FuncType; code2Type ], captureTypes, false)
+
+        let direct =
+            this.Code(
+                envType,
+                2,
+                captureTypes,
+                [ "arg", outer.Argument; "arg2", inner.Argument ],
+                inner.Result,
+                fun bound arguments -> body bound arguments[0] arguments[1]
+            )
+
+        let partial =
+            this.Code(
+                envType,
+                2,
+                [],
+                [ "arg", outer.Argument ],
+                outer.Result,
+                fun _ arguments ->
+                    let self = WExpr.LocalGet("self", WType.Ref(AnyFnTypeIdx, false))
+
+                    this.Closure(
+                        second,
+                        result,
+                        [ self; arguments.Head ],
+                        fun kept argument -> WExpr.Call(direct, [ kept[0]; kept[1]; argument ], inner.Result)
+                    )
+            )
+
+        WExpr.StructNew(envType, WExpr.FuncRef partial :: WExpr.FuncRef direct :: captures, WType.Ref(AnyFnTypeIdx, true))
 
     /// The closures that take the remaining groups one after the other and then make the call
     member this.Curry(bound: WExpr list, groups: TType list list, callee: Callee) : WExpr =
+        let parts (group: TType list) (argument: WExpr) =
+            match group with
+            | [] -> []
+            | [ _ ] -> [ argument ]
+            | types -> [ for i, ty in List.indexed types -> WExpr.StructGet(argument, i, layout.WType ty) ]
+
         match groups with
         | [] -> callee.Invoke true bound
-        | group :: rest ->
+        | [ group ] ->
             this.Closure(
                 this.TupleOf group,
+                callee.Result,
+                bound,
+                fun bound argument -> this.Curry(bound @ parts group argument, [], callee)
+            )
+        | first :: second :: rest ->
+            this.Closure2(
+                this.TupleOf first,
+                this.TupleOf second,
                 this.FunctionType(rest, callee.Result),
                 bound,
-                fun bound argument ->
-                    let parts =
-                        match group with
-                        | [] -> []
-                        | [ _ ] -> [ argument ]
-                        | types -> [ for i, ty in List.indexed types -> WExpr.StructGet(argument, i, layout.WType ty) ]
-
-                    this.Curry(bound @ parts, rest, callee)
+                fun bound a b -> this.Curry(bound @ parts first a @ parts second b, rest, callee)
             )
 
     /// Compiles the arguments for the groups of a callee, in order
@@ -432,22 +499,60 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                     )
             )
 
-    /// Applies a function value, one argument at a time
+    /// Applies a function value.  As under .NET, all arguments are computed before the first call, and a
+    /// closure that takes two of them is given both at once
     member this.ApplyClosure(env: Env, closure: WExpr, ty: TType, arguments: Expr list) : WExpr =
+        let call (tail: bool) (signature: Signature) (closure: WExpr) (value: WExpr) =
+            if tail then
+                WExpr.TailCallRef(closure, [ value ], signature.FuncType, signature.Base, 0, signature.Result)
+            else
+                WExpr.ClosureApply(closure, [ value ], signature.FuncType, signature.Base, 0, signature.Result)
+
+        let signature (ty: TType) =
+            let domain, range = destFunTy g ty
+            layout.Signature(layout.WType domain, layout.WType range), range
+
+        let rec apply (closure: WExpr) (ty: TType) (values: WExpr list) =
+            match values with
+            | [] -> closure
+            | [ value ] -> call env.Tail (fst (signature ty)) closure value
+            | a :: b :: rest ->
+                let outer, range = signature ty
+                let inner, range = signature range
+                let struct (code2Type, baseType) = layout.Uncurried(outer, inner)
+                let tail = env.Tail && rest.IsEmpty
+
+                let applied =
+                    ir.Bind(
+                        closure,
+                        fun closure ->
+                            let name = ir.Fresh "uncurried"
+                            let self = WExpr.LocalGet(name, WType.Ref(baseType, false))
+                            let code = WExpr.StructGet(self, 1, WType.Ref(code2Type, false))
+                            let make = if tail then WExpr.ReturnCallRef else WExpr.CallRef
+
+                            WExpr.If(
+                                WExpr.RefTest(closure, WType.Ref(baseType, false)),
+                                WExpr.Let(
+                                    name,
+                                    WExpr.Cast(closure, WType.Ref(baseType, false)),
+                                    make (code2Type, [ self; a; b ], code, inner.Result)
+                                ),
+                                call tail inner (call false outer closure a) b,
+                                inner.Result
+                            )
+                    )
+
+                apply applied range rest
+
         match arguments with
         | [] -> closure
-        | argument :: rest ->
-            let domain, range = destFunTy g ty
-            let signature = layout.Signature(layout.WType domain, layout.WType range)
-            let value = this.Expr(notTail env, argument)
-
-            let call =
-                if env.Tail && rest.IsEmpty then
-                    WExpr.TailCallRef(closure, [ value ], signature.FuncType, signature.Base, 0, signature.Result)
-                else
-                    WExpr.ClosureApply(closure, [ value ], signature.FuncType, signature.Base, 0, signature.Result)
-
-            this.ApplyClosure(env, call, range, rest)
+        | [ argument ] -> apply closure ty [ this.Expr(notTail env, argument) ]
+        | _ ->
+            ir.BindAll(
+                closure :: [ for argument in arguments -> this.Expr(notTail env, argument) ],
+                fun values -> apply values.Head ty values.Tail
+            )
 
     // ── functions ────────────────────────────────────────────────────────────
 
@@ -2164,55 +2269,72 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             this.Let(env, v, value, fun env -> this.Application(env, f, [], reference :: rest, m))
 
     member private this.Lambda(env: Env, vals: Val list, body: Expr) : WExpr =
-        let types = [ for v in vals -> this.Instantiate(env, v.Type) ]
-        let captured = this.Captured(env, vals, [ body ])
+        let types (vals: Val list) = [ for v in vals -> this.Instantiate(env, v.Type) ]
+
+        // `fun a -> fun b -> …` is one closure with both entries
+        let next, body =
+            match stripDebugPoints body with
+            | Expr.Lambda(_, None, None, next, inner, _, _) -> Some next, inner
+            | _ -> None, body
+
+        let parameters = vals :: Option.toList next
+        let captured = this.Captured(env, List.concat parameters, [ body ])
         let result = this.TypeOf(env, body)
+        let captures = [ for v in captured -> this.Local(env, v) ]
 
-        this.Closure(
-            this.TupleOf types,
-            result,
-            [ for v in captured -> this.Local(env, v) ],
-            fun bound argument ->
-                let names =
-                    [
-                        for v, value in List.zip captured bound do
-                            match value with
-                            | WExpr.LocalGet(name, ty) -> v.Stamp, (name, ty)
-                            | _ -> ()
-                    ]
+        // the body inside the new function: what it captured, then each parameter taken apart
+        let compile (bound: WExpr list) (arguments: WExpr list) =
+            let names =
+                [
+                    for v, value in List.zip captured bound do
+                        match value with
+                        | WExpr.LocalGet(name, ty) -> v.Stamp, (name, ty)
+                        | _ -> ()
+                ]
 
-                let inner =
-                    {
-                        Types = env.Types
-                        Names = Map.ofList names
-                        Tail = true
-                        Caught = None
-                        Self = None
-                    }
+            let scope =
+                {
+                    Types = env.Types
+                    Names = Map.ofList names
+                    Tail = true
+                    Caught = None
+                    Self = None
+                }
 
-                match vals, types with
-                | [ v ], [ ty ] ->
-                    let name = localName v
-                    let wtype = layout.WType ty
-                    let inner = { inner with Names = inner.Names.Add(v.Stamp, (name, wtype)) }
-                    WExpr.Let(name, argument, this.Expr(inner, body))
-                | _ ->
-                    let items =
-                        List.zip vals types
-                        |> List.mapi (fun i (v, ty) -> v, localName v, layout.WType ty, i)
+            // for every val: the local it becomes and where its value comes from
+            let items =
+                [
+                    for vals, argument in List.zip parameters arguments do
+                        match vals, types vals with
+                        | [ v ], [ ty ] -> v, layout.WType ty, argument
+                        | vals, types ->
+                            for i, (v, ty) in List.indexed (List.zip vals types) do
+                                let ty = layout.WType ty
+                                v, ty, WExpr.StructGet(argument, i, ty)
+                ]
 
-                    let inner =
-                        { inner with
-                            Names =
-                                (inner.Names, items)
-                                ||> List.fold (fun names (v, name, ty, _) -> names.Add(v.Stamp, (name, ty)))
-                        }
+            let scope =
+                { scope with
+                    Names =
+                        (scope.Names, items)
+                        ||> List.fold (fun names (v, ty, _) -> names.Add(v.Stamp, (localName v, ty)))
+                }
 
-                    List.foldBack
-                        (fun (_, name, ty, i) rest -> WExpr.Let(name, WExpr.StructGet(argument, i, ty), rest))
-                        items
-                        (this.Expr(inner, body))
-        )
+            List.foldBack
+                (fun (v: Val, _, value) rest -> WExpr.Let(localName v, value, rest))
+                items
+                (this.Expr(scope, body))
+
+        match next with
+        | None -> this.Closure(this.TupleOf(types vals), result, captures, fun bound a -> compile bound [ a ])
+        | Some next ->
+            this.Closure2(
+                this.TupleOf(types vals),
+                this.TupleOf(types next),
+                result,
+                captures,
+                fun bound a b -> compile bound [ a; b ]
+            )
 
     member this.Let(env: Env, v: Val, value: Expr, body: Env -> WExpr) : WExpr =
         let typars, (groups, inner) = parts value
