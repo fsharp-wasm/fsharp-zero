@@ -11,7 +11,7 @@ How we work is written down once, in the compiler repository: **https://github.c
 This repository: **fsharp-zero**, an F#-compatible compiler without C# and without .NET, with WebAssembly GC and native ahead-of-time output, and Lean features. It started from the `develop` branch of
 [fsharp-wasm/fsharp](https://github.com/fsharp-wasm/fsharp), our fork of [dotnet/fsharp](https://github.com/dotnet/fsharp). Goal, measured state and plan: [docs/zero.md](docs/zero.md).
 
-- Build: `./build/build.sh -c Release`. Gates of our own: `tests/zero/run.sh` (language features), `tests/zero/wasm/run.sh` and `tests/zero/wasm/libraries.sh` (fsz, the back end from the typed tree; [docs/zero.md](docs/zero.md)).
+- Build: `./build/build.sh -c Release`. Gates of our own: `tests/zero/run.sh` (language features), `tests/zero/wasm/run.sh`, `tests/zero/wasm/libraries.sh` and `tests/zero/wasm/graphics.sh` (fsz, the back end from the typed tree; [docs/zero.md](docs/zero.md)).
 - **F# stays F#**: a program that is valid F# keeps its meaning here. A test that passes on .NET is never changed to pass here.
 - Upstream is taken in by merge (`git merge upstream/main`), so that pinned commits keep their SHAs. Upstream's licence (MIT) and headers stay.
 - Upstream's GitHub workflows were removed (they schedule agents and publish packages); CI of our own is added when there is something to gate.

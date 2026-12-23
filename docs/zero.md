@@ -58,20 +58,47 @@ dotnet src/Zero/bin/Release/net10.0/fsz.dll build App.fs -o app.wasm   # also: c
 `fsz build` takes source files in compilation order, not project files. `fsz check` lists everything in them that fsz cannot compile yet, most frequent first. The module is a WASI preview 1 program.
 
 **Compiles:** functions, closures, recursion and tail calls; generics by monomorphisation; records, unions, tuples, anonymous records, enums; classes, inheritance, interfaces, object expressions, `obj` and type tests;
-exceptions, `use`; `List`, `Array`, `Seq`, `Map`, `Set`, `Option`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings; number
-parsing and `System.Math`; `async`; several files.
+exceptions, `use`; `List`, `Array`, `Seq`, `Map`, `Set`, `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings;
+number parsing, `System.Math` and `MathF`; `open Checked`; immutable structs with members; `async`; several files. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
 
 **Does not yet:** project files and referenced assemblies; `task`, threads and cancellation; events; `byref` parameters (out parameters work); two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
-a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; .NET types beyond those in the base library.
+a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; `System.IO`; .NET types beyond those in the base library.
 
-**Differences from .NET:** one thread; `Map`, `Set` and hash codes are our own (order of `Dictionary` enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic.
+**Differences from .NET:** one thread; `Map`, `Set` and hash codes are our own (order of `Dictionary` enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
 
-Gates (2026-12-22, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
+Gates (2026-12-23, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 24 of 24 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 36 of 36 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 57 files with their test suites and their own test framework | 290 of 290 tests |
+| `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
+
+`fsz check` on other libraries of ours (2026-12-23): `FSharp.Math`, the scene graph, widgets and charts have no gap. Open: `GlyphAura` (`Span`, `Memory`, `Matrix3x2`, `DateTime`), `FSharp.Wasm.Protocol` and `Ghost`
+(`System.IO`, `Encoding`, `ConcurrentQueue`, cancellation).
+
+### Speed
+
+`tests/zero/wasm/bench.sh`: the kernels of `fsharp-wasm` (`tests/Bench`) under .NET 10 (Release), `fsharp-wasm` and fsz on Node 22.24.0, best of 7 runs, milliseconds. 2026-12-23, one machine, one measurement.
+
+| kernel | .NET | fsharp-wasm | fsz |
+| --- | ---: | ---: | ---: |
+| fib | 9.08 | 6.84 | 6.90 |
+| loop | 21.6 | 18.7 | 18.8 |
+| sieve | 6.87 | 7.71 | 7.46 |
+| collatz | 59.5 | 59.4 | 60.0 |
+| float | 9.47 | 9.43 | 9.50 |
+| list (map, filter, fold) | 21.4 | 0.64 | 119 |
+| array (init, map, filter, sum) | 3.61 | 6.39 | 10.1 |
+| sort | 0.11 | 0.13 | 0.24 |
+| tree | 46.8 | 49.5 | 37.7 |
+| closure | 6.53 | 0.39 | 3.08 |
+| string | 5.68 | 12.4 | 16.7 |
+| record | 20.3 | 8.53 | 9.98 |
+
+All twelve in one module: `fsharp-wasm` 4 400 bytes, fsz 9 096 bytes.
+
+`fsharp-wasm` is far ahead where it fuses a pipeline or removes the closure (list, closure); fsz builds every intermediate list, and there the engine's collector is what is measured. Modules of fsz are about twice the size, mostly the base library's formatting.
 
 ## Measured
 
