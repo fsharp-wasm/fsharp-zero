@@ -329,6 +329,7 @@ module HashSets =
 
 module Queues =
     let New_ () : Queue<'T> = { Ring = Array.zeroCreate 4; Head = 0; Size = 0 }
+    let New_i (capacity: int) : Queue<'T> = { Ring = Array.zeroCreate (if capacity > 4 then capacity else 4); Head = 0; Size = 0 }
     let private at (queue: Queue<'T>) (i: int) = (queue.Head + i) % queue.Ring.Length
 
     let Enqueue_x (queue: Queue<'T>) (item: 'T) =

@@ -185,6 +185,8 @@ module ValueOption =
         | ValueSome x -> x
         | ValueNone -> invalidArg "voption" "The option value was None"
 
+    let toOption (option: 'a voption) = match option with ValueSome x -> Some x | ValueNone -> None
+    let ofOption (option: 'a option) = match option with Some x -> ValueSome x | None -> ValueNone
     let map (f: 'a -> 'b) option = match option with ValueSome x -> ValueSome(f x) | ValueNone -> ValueNone
     let bind (f: 'a -> 'b voption) option = match option with ValueSome x -> f x | ValueNone -> ValueNone
     let defaultValue (fallback: 'a) option = match option with ValueSome x -> x | ValueNone -> fallback
@@ -201,6 +203,11 @@ module ValueOption =
     let toList (option: 'a voption) = match option with ValueSome x -> [ x ] | ValueNone -> []
     let toArray (option: 'a voption) = match option with ValueSome x -> [| x |] | ValueNone -> [||]
     let flatten (option: 'a voption voption) = match option with ValueSome x -> x | ValueNone -> ValueNone
+
+module FSharpValueOption =
+    let get_IsSome (option: 'a voption) = ValueOption.isSome option
+    let get_IsNone (option: 'a voption) = ValueOption.isNone option
+    let get_Value (option: 'a voption) = ValueOption.get option
 
 module ResultModule =
     let map (f: 'a -> 'b) (result: Result<'a, 'e>) : Result<'b, 'e> =

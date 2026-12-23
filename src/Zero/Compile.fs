@@ -827,6 +827,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             | TType_forall(_, body) -> body
             | _ -> formal
 
+        // the receiver of a member of a struct is passed by address
+        let actual = if isByrefTy g actual then destByrefTy g actual else actual
+
         let all (formals: TType list) (actuals: TType list) =
             if formals.Length = actuals.Length then
                 List.iter2 (fun f a -> this.Match(f, a, found)) formals actuals
@@ -3036,6 +3039,13 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// The .NET methods that F# code reaches directly
     member private this.Method(env: Env, method: ILMethodRef, arguments: Expr list, result: TType, m: range) : WExpr =
         let inner = notTail env
+        // `System.Array`'s methods take any array as their base class; here each keeps its own type
+        let arguments =
+            if method.DeclaringTypeRef.FullName = "System.Array" then
+                List.map stripCoerce arguments
+            else
+                arguments
+
         // out parameters: the variable whose address is passed gets a reference cell for the call
         let outs =
             [
@@ -3174,6 +3184,20 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "System.BitConverter", "Int64BitsToDouble", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretI64ToF64, x, WType.F64)
         | "System.String", "get_Chars", [ text; index ] -> WExpr.ArrayGet(text, index, WType.I32)
         | "System.Array", "get_Length", [ array ] -> WExpr.ArrayLen array
+        // overlapping ranges are copied as if through a buffer, as `array.copy` does
+        | "System.Array", "Copy", [ source; target; count ] -> effect (WExpr.ArrayCopy(target, i32 0, source, i32 0, count))
+        | "System.Array", "Copy", [ source; sourceIndex; target; targetIndex; count ] ->
+            ir.BindAll(
+                values,
+                fun values ->
+                    match values with
+                    | [ source; sourceIndex; target; targetIndex; count ] ->
+                        effect (WExpr.ArrayCopy(target, targetIndex, source, sourceIndex, count))
+                    | _ -> unsupported m "Array.Copy"
+            )
+        | "System.Array", "Clear", [ array; start; count ] ->
+            let element = destArrayTy g types[0]
+            this.Library("ArrayModule", "fill", [ element ], [ array; start; count; defaultOf (layout.WType element) ])
         | "System.Exception", "get_Message", [ exn ] -> WExpr.StructGet(exn, 1, stringType)
         | "System.String", "Concat", _ when types |> List.forall (isStringTy g) ->
             let strings = layout.ArrayTypeOf stringType
