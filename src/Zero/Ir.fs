@@ -44,7 +44,7 @@ let defaultOf (ty: WType) =
 type ModuleBuilder() =
     let functions = ResizeArray<WFuncDecl>()
     let globals = ResizeArray<WGlobalDecl>()
-    let literals = Dictionary<string, string>()
+    let constants = Dictionary<string, string * WExpr>()
     let generated = Dictionary<string, string>()
     let mutable counter = 0
 
@@ -97,30 +97,42 @@ type ModuleBuilder() =
         | [] -> use' []
         | value :: rest -> this.Bind(value, fun v -> this.BindAll(rest, fun vs -> use' (v :: vs)))
 
-    /// A string literal: one array per distinct text, made before anything runs
-    member this.Literal(text: string) =
+    /// A value made once, before anything runs: one global per key
+    member private this.Constant(key: string, prefix: string, ty: WType, make: unit -> WExpr) : WExpr =
         let name =
-            match literals.TryGetValue text with
-            | true, name -> name
+            match constants.TryGetValue key with
+            | true, (name, _) -> name
             | _ ->
-                let name = this.Fresh "str"
-                literals[text] <- name
-                this.AddGlobal(name, WType.Ref(StringTypeIdx, true))
+                let name = this.Fresh prefix
+                this.AddGlobal(name, ty)
+                constants[key] <- (name, make ())
                 name
 
-        WExpr.GlobalGet(name, WType.Ref(StringTypeIdx, true))
+        WExpr.GlobalGet(name, ty)
 
-    /// The statements that make the literals
-    member _.LiteralInits =
-        // engines limit `array.new_fixed` to 10000 elements
-        [
-            for KeyValue(text, name) in literals do
+    /// A string literal: one array per distinct text
+    member this.Literal(text: string) =
+        let ty = WType.Ref(StringTypeIdx, true)
+
+        this.Constant(
+            $"str:{text}",
+            "str",
+            ty,
+            fun () ->
+                // engines limit `array.new_fixed` to 10000 elements
                 if text.Length > 10000 then
                     failwith "a string literal longer than 10000 characters"
 
-                let chars = [ for c in text -> i32 (int c) ]
-                WExpr.GlobalSet(name, WExpr.ArrayNewFixed(StringTypeIdx, chars, WType.Ref(StringTypeIdx, true)))
-        ]
+                WExpr.ArrayNewFixed(StringTypeIdx, [ for c in text -> i32 (int c) ], ty)
+        )
+
+    /// A union case without fields: one instance, as under .NET
+    member this.Case(index: int, tag: int, ty: WType) =
+        this.Constant($"case:{index}:{tag}", "case", ty, fun () -> WExpr.StructNew(index, [ i32 tag ], ty))
+
+    /// The statements that make the constants
+    member _.ConstantInits =
+        [ for name, value in constants.Values -> WExpr.GlobalSet(name, value) ]
 
     member _.Functions = List.ofSeq functions
     member _.Globals = List.ofSeq globals

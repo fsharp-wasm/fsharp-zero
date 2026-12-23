@@ -2647,7 +2647,12 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         | TOp.UnionCase ucref, _ ->
             let union = unionOf ucref
             let index, _ = union.Cases[ucref.Index]
-            WExpr.StructNew(index, i32 ucref.Index :: values (), WType.Ref(union.Base, true))
+            let ty = WType.Ref(union.Base, true)
+
+            if arguments.IsEmpty then
+                ir.Case(index, ucref.Index, ty)
+            else
+                WExpr.StructNew(index, i32 ucref.Index :: values (), ty)
         | TOp.Recd(_, tcref), _ ->
             let ty = layout.RecordType(tcref, types)
             WExpr.StructNew(ty, values (), WType.Ref(ty, true))
@@ -3277,7 +3282,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             WExpr.If(exitCode, WExpr.Call("proc_exit", [ exitCode ], WType.Void), WExpr.Nop, WType.Void)
 
         let start =
-            WExpr.Sequence(ir.LiteralInits @ [ WExpr.LetMut("exitCode", i32 0, WExpr.Sequence [ run; exit ]) ])
+            WExpr.Sequence(ir.ConstantInits @ [ WExpr.LetMut("exitCode", i32 0, WExpr.Sequence [ run; exit ]) ])
 
         ir.AddFunction("_start", [], WType.Void, start)
 
