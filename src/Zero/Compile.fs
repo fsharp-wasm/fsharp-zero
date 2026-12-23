@@ -329,6 +329,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     let pending = Queue<unit -> unit>()
     let libraryInits = ResizeArray<WExpr>()
     let statics = Dictionary<string, string>()
+    /// the static constructors of generic types
+    let genericStatics = Dictionary<Stamp, Function>()
     let initialisers = ResizeArray<unit -> WExpr>()
     let mutable mode = Start.Program
     let mutable hasComptime = false
@@ -744,11 +746,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             ir.AddGlobal(name, ty)
             name
 
-    member private _.StaticGlobal(field: RecdFieldRef, ty: WType) : string =
-        if not (field.TyconRef.Deref.entity_typars.Force(field.Range)).IsEmpty then
-            unsupported field.Range "static state in a generic type"
-
-        let key = $"{field.TyconRef.Stamp}.{field.FieldName}"
+    /// a static field, one for each instance of its type
+    member private _.StaticGlobal(field: RecdFieldRef, types: TType list, ty: WType) : string =
+        let key = $"{field.TyconRef.Stamp}<{layout.Keys types}>.{field.FieldName}"
 
         match statics.TryGetValue key with
         | true, name -> name
@@ -757,6 +757,27 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             statics[key] <- name
             ir.AddGlobal(name, ty)
             name
+
+    /// Reading a static field.  Every member of a generic type asks `init@` before it touches the state, so there the
+    /// state of the instance is made on the first ask
+    member private this.StaticField(field: RecdFieldRef, types: TType list, ty: WType) : WExpr =
+        let read = WExpr.GlobalGet(this.StaticGlobal(field, types, ty), ty)
+
+        match genericStatics.TryGetValue field.TyconRef.Deref.Stamp with
+        | true, fn when field.FieldName.StartsWith("init@", StringComparison.Ordinal) ->
+            let made = this.StaticGlobal(mkRecdFieldRef field.TyconRef "made@", types, WType.I32)
+
+            let make =
+                WExpr.Sequence
+                    [
+                        WExpr.GlobalSet(made, i32 1)
+                        effect ((this.CalleeOf(this.EmptyEnv, fn, types)).Invoke false [ unitValue ])
+                        WExpr.Nop
+                    ]
+
+            WExpr.Sequence
+                [ WExpr.If(WExpr.GlobalGet(made, WType.I32), WExpr.Nop, make, WType.Void); read ]
+        | _ -> read
 
     /// A module value: a global set when the program starts; the library's when first asked for
     member private this.ModuleValue(fn: Function) : WExpr =
@@ -2881,10 +2902,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             let target = WExpr.Cast(value target, cast)
             effect (WExpr.StructSet(target, index, value assigned))
         // a static field
-        | TOp.ValFieldGet rfref, [] -> WExpr.GlobalGet(this.StaticGlobal(rfref, resultType ()), resultType ())
+        | TOp.ValFieldGet rfref, [] -> this.StaticField(rfref, types, resultType ())
         | TOp.ValFieldSet rfref, [ assigned ] ->
             let assigned = value assigned
-            effect (WExpr.GlobalSet(this.StaticGlobal(rfref, exprWType assigned), assigned))
+            effect (WExpr.GlobalSet(this.StaticGlobal(rfref, types, exprWType assigned), assigned))
         | TOp.ValFieldGet rfref, [ record ] ->
             WExpr.StructGet(value record, field rfref.TyconRef rfref.FieldName, resultType ())
         | TOp.ValFieldSet rfref, [ record; assigned ] ->
@@ -3388,13 +3409,15 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             // the static state of a type: set where the type is declared, as for the values of a module
             functions[identity g v] <- fn
 
-            initialisers.Add(fun () ->
-                if not typars.IsEmpty then
-                    unsupported v.Range "static state in a generic type"
-                elif mode = Start.Evaluate then
-                    WExpr.Nop
-                else
-                    effect ((this.CalleeOf(this.EmptyEnv, fn, [])).Invoke false [ unitValue ]))
+            match v.TryDeclaringEntity with
+            // a generic type has a state for each of its instances, made when it is first used
+            | Parent entity when not typars.IsEmpty -> genericStatics[entity.Deref.Stamp] <- fn
+            | _ ->
+                initialisers.Add(fun () ->
+                    if mode = Start.Evaluate then
+                        WExpr.Nop
+                    else
+                        effect ((this.CalleeOf(this.EmptyEnv, fn, [])).Invoke false [ unitValue ]))
         elif isLibrary && container = "Wasm" then
             machine[identity g v] <- v.LogicalName
         elif constructs.IsSome then
