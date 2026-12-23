@@ -137,6 +137,19 @@ module Strings =
     let EndsWith_s (text: string) (part: string) =
         part.Length <= text.Length && matchesAt text part (text.Length - part.Length)
 
+    // the odd comparisons ignore case; a culture's order is not there, so the others are ordinal
+    let private folded (comparison: System.StringComparison) (text: string) =
+        if int comparison % 2 = 1 then
+            String.init text.Length (fun i -> string (System.Char.ToUpperInvariant text.[i]))
+        else
+            text
+
+    let StartsWith_sx (text: string) (part: string) (comparison: System.StringComparison) =
+        StartsWith_s (folded comparison text) (folded comparison part)
+
+    let EndsWith_sx (text: string) (part: string) (comparison: System.StringComparison) =
+        EndsWith_s (folded comparison text) (folded comparison part)
+
     let StartsWith_c (text: string) (c: char) = text.Length > 0 && text.[0] = c
     let EndsWith_c (text: string) (c: char) = text.Length > 0 && text.[text.Length - 1] = c
 

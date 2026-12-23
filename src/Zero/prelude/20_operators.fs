@@ -69,12 +69,19 @@ module Operators =
 
 module Unchecked =
     let nonNull (value: 'a) = value
+    let equals (a: 'a) (b: 'a) : bool when 'a: equality = a = b
 
 /// `OptimizedClosures`: a function of several arguments is called with all of them at once anyway
 module FSharpFunc =
     let Adapt (f: 'a -> 'b) = f
 
 module IntrinsicFunctions =
+    /// `this` of an `as this` constructor, which must have been made
+    let CheckThis (value: 'a) =
+        match box value with
+        | null -> invalidOp "The initialization of an object or value resulted in an object or value being accessed recursively before it was fully initialized."
+        | _ -> value
+
     let FailInit () : unit =
         invalidOp "The initialization of an object or value resulted in an object or value being accessed recursively before it was fully initialized."
 

@@ -6,6 +6,9 @@ type KeyValue<'K, 'V> = { Key: 'K; Value: 'V }
 
 type Sequence<'T> = { Start: unit -> (unit -> 'T option) }
 
+module KeyValues =
+    let New_xx (key: 'K) (value: 'V) : KeyValue<'K, 'V> = { Key = key; Value = value }
+
 /// what `GetEnumerator` gives
 type Enumerator<'T>(next: unit -> 'T option) =
     let mutable current = Unchecked.defaultof<'T>

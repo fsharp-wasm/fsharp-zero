@@ -236,6 +236,7 @@ let private methodModules =
         yield "System.Double", "Doubles"
         yield "System.Single", "Singles"
         yield "System.Collections.IEnumerator", "Enumerators"
+        yield "System.Collections.Generic.KeyValuePair`2", "KeyValues"
     ]
 
 /// the types of F# and .NET that a type of the library stands for: the library's name, then the other
@@ -3197,6 +3198,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             objects.Dispatch(slot, instance, arguments, false)
         | "System.Collections.Generic.IEnumerable`1", "GetEnumerator", [ source ] when this.IsSequence types.Head ->
             this.Library("Sequences", "getEnumerator", [ argsOfAppTy g (stripTyEqns g types.Head) |> List.last ], [ source ])
+        // one thread: there is nothing to lock out or to order, and nothing is finalised
+        | "System.Threading.Monitor", ("Enter" | "Exit"), [ gate ]
+        | "System.GC", "SuppressFinalize", [ gate ] -> effect gate
+        | "System.Threading.Thread", "MemoryBarrier", [] -> unitValue
         | "System.String", "get_Length", [ text ] -> WExpr.ArrayLen text
         | "System.Collections.Generic.KeyValuePair`2", ("get_Key" | "get_Value"), [ pair ] ->
             WExpr.StructGet(pair, (if method.Name = "get_Key" then 0 else 1), layout.WType result)

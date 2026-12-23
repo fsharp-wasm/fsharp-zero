@@ -446,3 +446,6 @@ module ExtraTopLevelOperators =
             Dictionaries.set_Item_xx table key value
 
         table
+
+module LanguagePrimitives =
+    let PhysicalEquality (a: 'T) (b: 'T) = System.Object.ReferenceEquals(box a, box b)
