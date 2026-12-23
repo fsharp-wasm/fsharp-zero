@@ -328,6 +328,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     let values = Dictionary<string, string>()
     let pending = Queue<unit -> unit>()
     let libraryInits = ResizeArray<WExpr>()
+    let statics = Dictionary<string, string>()
     let initialisers = ResizeArray<unit -> WExpr>()
     let mutable mode = Start.Program
     let mutable hasComptime = false
@@ -740,6 +741,20 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | _ ->
             let name = ir.Fresh $"g_{v.LogicalName}"
             values[identity g v] <- name
+            ir.AddGlobal(name, ty)
+            name
+
+    member private _.StaticGlobal(field: RecdFieldRef, ty: WType) : string =
+        if not (field.TyconRef.Deref.entity_typars.Force(field.Range)).IsEmpty then
+            unsupported field.Range "static state in a generic type"
+
+        let key = $"{field.TyconRef.Stamp}.{field.FieldName}"
+
+        match statics.TryGetValue key with
+        | true, name -> name
+        | _ ->
+            let name = ir.Fresh $"s_{field.FieldName}"
+            statics[key] <- name
             ir.AddGlobal(name, ty)
             name
 
@@ -2865,6 +2880,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             let index = layout.ClassField(rfref.TyconRef, types, rfref.FieldName)
             let target = WExpr.Cast(value target, cast)
             effect (WExpr.StructSet(target, index, value assigned))
+        // a static field
+        | TOp.ValFieldGet rfref, [] -> WExpr.GlobalGet(this.StaticGlobal(rfref, resultType ()), resultType ())
+        | TOp.ValFieldSet rfref, [ assigned ] ->
+            let assigned = value assigned
+            effect (WExpr.GlobalSet(this.StaticGlobal(rfref, exprWType assigned), assigned))
         | TOp.ValFieldGet rfref, [ record ] ->
             WExpr.StructGet(value record, field rfref.TyconRef rfref.FieldName, resultType ())
         | TOp.ValFieldSet rfref, [ record; assigned ] ->
@@ -3364,7 +3384,19 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             | Parent entity -> shortName (fullName entity)
             | ParentNone -> ""
 
-        if isLibrary && container = "Wasm" then
+        if v.LogicalName = ".cctor" && not isLibrary then
+            // the static state of a type: set where the type is declared, as for the values of a module
+            if not typars.IsEmpty then
+                unsupported v.Range "static state in a generic type"
+
+            functions[identity g v] <- fn
+
+            initialisers.Add(fun () ->
+                if mode = Start.Evaluate then
+                    WExpr.Nop
+                else
+                    effect ((this.CalleeOf(this.EmptyEnv, fn, [])).Invoke false [ unitValue ]))
+        elif isLibrary && container = "Wasm" then
             machine[identity g v] <- v.LogicalName
         elif constructs.IsSome then
             constructors[identity g v] <- { fn with Groups = [ constructs.Value ] :: groups }

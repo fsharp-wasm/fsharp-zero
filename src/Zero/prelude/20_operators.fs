@@ -82,6 +82,9 @@ module IntrinsicFunctions =
         | null -> invalidOp "The initialization of an object or value resulted in an object or value being accessed recursively before it was fully initialized."
         | _ -> value
 
+    let FailStaticInit () : unit =
+        invalidOp "The static initialization of a file or type resulted in a value being accessed before it was fully initialized."
+
     let FailInit () : unit =
         invalidOp "The initialization of an object or value resulted in an object or value being accessed recursively before it was fully initialized."
 
