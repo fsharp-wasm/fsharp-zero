@@ -157,6 +157,10 @@ let private printers =
 [<Literal>]
 let private guardAttribute = "FSharp.Zero.GuardAttribute"
 
+/// the attribute of a value the build computes, so that the program holds the result
+[<Literal>]
+let private comptimeAttribute = "FSharp.Zero.ComptimeAttribute"
+
 /// `a .. b` or `a .. step .. b` over `int`, as the source of a collection
 [<return: Struct>]
 let private (|IntRange|_|) (g: TcGlobals) (e: Expr) =
@@ -182,6 +186,8 @@ type Start =
     | Program
     /// the initialisers, then every guard; the exit code is 1 if one does not hold
     | Guards
+    /// only the `Comptime` values, each written down after it is computed
+    | Evaluate
 
 /// .NET types the library implements: the library's type that stands for each, and the module of its methods
 let private libraryTypes =
@@ -221,8 +227,9 @@ let private standsFor =
         yield "CancellationOf", "System.Threading.CancellationToken"
     ]
 
-/// With `survey`, what cannot be compiled is reported and compilation goes on; the module is then not usable
-type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
+/// With `survey`, what cannot be compiled is reported and compilation goes on; the module is then not usable.
+/// `computed` holds what a `Start.Evaluate` module wrote; without it `Comptime` values are computed at start
+type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 array) as this =
     let ir = ModuleBuilder()
 
     /// FSharp.Core's Map and Set and the like are the prelude's own types
@@ -269,6 +276,18 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         )
 
     let objects = Objects(layout, ir)
+
+    let rejected what : WExpr = unsupported Range.range0 "%s" what
+
+    // made when first used: the writer calls into the library, which is declared by then
+    let writer =
+        // the library's function returns unit, which is a value here
+        let write scalar =
+            WExpr.Sequence [ this.Runtime("comptimeScalar", [ scalar ]); WExpr.Nop ]
+
+        lazy Comptime.Writer(g, layout, ir, write, rejected)
+
+    let reader = lazy Comptime.Reader(g, layout, ir, defaultArg computed [||], rejected)
     /// primary constructors: functions whose first parameter is the object they fill
     let constructors = Dictionary<string, Function>()
     let allocators = Dictionary<string, string>()
@@ -285,6 +304,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
     let pending = Queue<unit -> unit>()
     let libraryInits = ResizeArray<WExpr>()
     let initialisers = ResizeArray<unit -> WExpr>()
+    let mutable mode = Start.Program
+    let mutable hasComptime = false
+    /// the module values of the program that are computed when it runs
+    let runtimeValues = Dictionary<string, Val>()
     let mutable entryPoint: Function option = None
 
     let stringType = WType.Ref(StringTypeIdx, true)
@@ -1863,6 +1886,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         | _, "defaultof", _ -> defaultOf (resultType ())
         | _, "infinity", _ -> WExpr.Const(WConst.F64 System.Double.PositiveInfinity)
         | _, "nan", _ -> WExpr.Const(WConst.F64 System.Double.NaN)
+        | _, "infinityf", _ -> WExpr.Const(WConst.F32 System.Single.PositiveInfinity)
+        | _, "nanf", _ -> WExpr.Const(WConst.F32 System.Single.NaN)
         | "IntrinsicFunctions", ("GetString" | "GetArray"), [ array; index ] -> WExpr.ArrayGet(array, index, resultType ())
         | "IntrinsicFunctions", "SetArray", [ array; index; value ] -> effect (WExpr.ArraySet(array, index, value))
         | "ArrayModule", "zeroCreate", [ count ] ->
@@ -3193,7 +3218,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         | TMDefLet(binding, _) -> this.DeclareBinding(binding, isLibrary)
         | TMDefDo(e, _) ->
             if not isLibrary then
-                initialisers.Add(fun () -> effect (this.Expr(this.EmptyEnv, e)))
+                initialisers.Add(fun () ->
+                    if mode = Start.Evaluate then
+                        WExpr.Nop
+                    else
+                        effect (this.Expr(this.EmptyEnv, e)))
         | TMDefOpens _ -> ()
 
     member private this.DeclareBinding(TBind(v, value, _), isLibrary: bool) =
@@ -3213,6 +3242,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             }
 
         // a primary constructor fills an object; other constructors return one they got from it
+        let marked (attribute: string) =
+            v.Attribs
+            |> List.exists (fun (Attrib(tcref, _, _, _, _, _, _)) -> fullName tcref = attribute)
+
         let constructs =
             match v.MemberInfo with
             | Some info when info.MemberFlags.MemberKind = SynMemberKind.Constructor -> self
@@ -3233,18 +3266,46 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             if not isLibrary then
                 declared.Add fn
 
-                if v.Attribs |> List.exists (fun (Attrib(tcref, _, _, _, _, _, _)) -> fullName tcref = guardAttribute) then
+                if marked guardAttribute then
                     guards.Add fn
+
+                if marked comptimeAttribute then
+                    if not groups.IsEmpty || not typars.IsEmpty then
+                        unsupported v.Range "[<Comptime>] on a function; it marks a value"
+
+                    hasComptime <- true
 
             if isLibrary then
                 library[struct (container, v.LogicalName)] <- fn
             elif ValHasWellKnownAttribute g WellKnownValAttributes.EntryPointAttribute v then
                 entryPoint <- Some fn
             elif groups.IsEmpty && typars.IsEmpty then
-                initialisers.Add(fun () ->
-                    let value = this.Expr(this.EmptyEnv, body)
-                    let name = this.ValueGlobal(v, layout.WType(tyOfExpr g body))
-                    WExpr.GlobalSet(name, value))
+                let comptime = marked comptimeAttribute
+
+                if not comptime then
+                    runtimeValues[identity g v] <- v
+
+                initialisers.Add(fun () -> this.Initialiser(v, body, comptime))
+
+    /// sets a module value of the program; a `Comptime` value is computed, written down or put together
+    member private this.Initialiser(v: Val, body: Expr, comptime: bool) : WExpr =
+        let ty = tyOfExpr g body
+        let fail what = unsupported v.Range "%s: %s" v.DisplayName what
+
+        let set (value: unit -> WExpr) =
+            let value = value ()
+            WExpr.GlobalSet(this.ValueGlobal(v, layout.WType ty), value)
+
+        let compiled () = this.Expr(this.EmptyEnv, body)
+
+        match mode, computed with
+        | Start.Evaluate, _ when comptime ->
+            let computation = set compiled
+            let value = WExpr.GlobalGet(this.ValueGlobal(v, layout.WType ty), layout.WType ty)
+            WExpr.Sequence [ computation; writer.Value.Write(ty, value); WExpr.Nop ]
+        | Start.Evaluate, _ -> WExpr.Nop
+        | Start.Program, Some _ when comptime -> set (fun () -> reader.Value.Read ty)
+        | _ -> set compiled
 
     member private _.Attempt(work: unit -> 'T, instead: 'T) : 'T =
         match survey with
@@ -3266,6 +3327,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
 
     /// whether the program declares guards, known once its files are declared
     member _.HasGuards = guards.Count > 0
+
+    member _.HasComptime = hasComptime
 
     /// A guard holds for every value of its parameters: they are tried in turn, and the first that fails is named
     member private this.CheckGuard(fn: Function) : WExpr =
@@ -3350,6 +3413,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
 
     /// The files of the library first, then those of the program, in compilation order
     member this.Program(files: (CheckedImplFile * bool) list, start: Start) : WModule =
+        mode <- start
+
         for CheckedImplFile(contents = contents), isLibrary in files do
             this.Declare(contents, isLibrary)
 
@@ -3367,6 +3432,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         let main =
             match start, entryPoint with
             | Start.Guards, _ -> [ for fn in guards -> this.Attempt((fun () -> this.CheckGuard fn), WExpr.Nop) ]
+            | Start.Evaluate, _ -> []
             | Start.Program, None -> []
             | Start.Program, Some fn ->
                 let callee = this.CalleeOf(this.EmptyEnv, fn, [])
@@ -3392,6 +3458,12 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             )
 
         objects.Complete(fun () -> this.Drain())
+
+        // what the build computes can only use what exists when the program is built
+        if start = Start.Evaluate then
+            for KeyValue(key, v) in runtimeValues do
+                if values.ContainsKey key then
+                    unsupported v.Range "a Comptime value depends on %s, which is computed when the program runs" v.DisplayName
 
         let run =
             WExpr.TryCatch(

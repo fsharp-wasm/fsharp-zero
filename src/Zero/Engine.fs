@@ -34,8 +34,8 @@ let private onPath (command: string) =
     let directories = (defaultArg path "").Split Path.PathSeparator
     directories |> Array.exists (fun d -> File.Exists(Path.Combine(d, command)) || File.Exists(Path.Combine(d, command + ".exe")))
 
-/// the exit code of the program, or why nothing could run it
-let run (wasm: string) : Result<int, string> =
+/// the exit code of the program, or why nothing could run it.  With `output`, each line of standard output goes there
+let private start (wasm: string) (output: (string -> unit) option) : Result<int, string> =
     let wanted = Environment.GetEnvironmentVariable "FSZ_ENGINE" |> Option.ofObj
 
     let chosen =
@@ -48,11 +48,26 @@ let run (wasm: string) : Result<int, string> =
     match chosen with
     | None -> Error "no engine: install wasmtime or node, or set FSZ_ENGINE"
     | Some engine ->
-        let start = ProcessStartInfo(engine.Command, UseShellExecute = false)
+        let start =
+            ProcessStartInfo(engine.Command, UseShellExecute = false, RedirectStandardOutput = output.IsSome)
 
         for argument in engine.Arguments @ [ wasm ] do
             start.ArgumentList.Add argument
 
         use started = Process.Start start |> nonNull
+
+        match output with
+        | Some line ->
+            let mutable next = started.StandardOutput.ReadLine()
+
+            while not (isNull next) do
+                line (nonNull next)
+                next <- started.StandardOutput.ReadLine()
+        | None -> ()
+
         started.WaitForExit()
         Ok started.ExitCode
+
+let run (wasm: string) : Result<int, string> = start wasm None
+
+let runReading (line: string -> unit) (wasm: string) : Result<int, string> = start wasm (Some line)

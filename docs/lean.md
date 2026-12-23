@@ -1,6 +1,6 @@
 # Lean features
 
-Dated 2026-12-22. All of them are opt-in: a program that does not ask for them means what it means in F#.
+Dated 2026-12-23. All of them are opt-in: a program that does not ask for them means what it means in F#.
 
 ## Terminating functions (implemented)
 
@@ -67,10 +67,29 @@ let fourPressesComeBack (switch: Switch) =
 
 Tests: `tests/zero/wasm/cases/guards.fs` (must build), `tests/zero/wasm/rejected/` (must not).
 
+## Evaluation at compile time (implemented, 2026-12-23)
+
+```fsharp
+type ComptimeAttribute() =        // in the namespace FSharp.Zero, as above
+    inherit System.Attribute()
+
+[<Comptime>]
+let crc = Array.init 256 crcOfByte
+```
+
+`fsz build` computes the value and the program holds the code that puts it together from constants. For any other F# compiler it is an ordinary `let`, computed at start.
+
+- The computation runs as WebAssembly, compiled by the same back end. Its effects (printing) happen at build time, not when the program runs; an exception fails the build.
+- It may use functions, literals and other `Comptime` values. A module value that is computed when the program runs is rejected by name.
+- Values: numbers, `bool`, `char`, `string`, unit, arrays, lists, tuples, records and unions of these. No functions, objects, `Map`, `Set` or `Dictionary`. At most 200 000 scalars.
+- The value is copied as a tree: two parts that were the same array are two arrays in the program.
+- It need not be `Terminating`; a computation that does not end keeps the build from ending.
+
+Tests: `tests/zero/wasm/cases/comptime.fs`, `tests/zero/wasm/rejected/comptime-*.fs`.
+
 ## Next, in this order
 
-1. **Evaluation at compile time**: literals computed by terminating functions, emitted as constants.
-2. **Refinement and indexed types**: a vector that knows its length.
-3. **Dependent functions** with proofs that are erased. This is not an extension of F#'s inference: a small kernel checks an elaborated core for the dependent fragment, and what it accepts is erased
+1. **Refinement and indexed types**: a vector that knows its length.
+2. **Dependent functions** with proofs that are erased. This is not an extension of F#'s inference: a small kernel checks an elaborated core for the dependent fragment, and what it accepts is erased
    to the ordinary typed tree. F# code is inferred as today.
-4. **Type classes** by dictionary passing, and a stronger **do-notation**.
+3. **Type classes** by dictionary passing, and a stronger **do-notation**.

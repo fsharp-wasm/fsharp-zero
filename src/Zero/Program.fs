@@ -36,9 +36,9 @@ let rec private parse (options: Options) (arguments: string list) =
             rest
     | _ -> None
 
-/// the module of a checked program, and the compiler that made it
-let private compile (program: Frontend.Checked) (start: Compile.Start) =
-    let compiler = Compile.Compiler(program.Globals)
+/// the module of a checked program, and the compiler that made it; `computed` as in `Compile.Compiler`
+let private compile (program: Frontend.Checked) (start: Compile.Start) (computed: int64 array option) =
+    let compiler = Compile.Compiler(program.Globals, ?computed = computed)
 
     let lowered =
         compiler.Program(program.Files, start)
@@ -55,23 +55,50 @@ let private compile (program: Frontend.Checked) (start: Compile.Start) =
 let private write (path: string) complete =
     File.WriteAllBytes(path, complete |> WasmGc.Emit.Emit.emitModule |> WasmGc.Emit.Encoder.encodeModule)
 
-/// builds the guards as a module of their own and runs it: the build fails if one of them does not hold
-let private guard (program: Frontend.Checked) =
+/// writes a module that only the build needs, hands it to `run` and removes it
+let private temporary complete (run: string -> 'T) =
     let path = Path.ChangeExtension(Path.GetTempFileName(), ".wasm")
 
     try
-        write path (snd (compile program Compile.Start.Guards))
-
-        match Engine.run path with
-        | Ok 0 -> true
-        | Ok _ ->
-            eprintfn "fsz: the guards of this program do not hold"
-            false
-        | Error reason ->
-            eprintfn "fsz: the guards cannot run: %s" reason
-            false
+        write path complete
+        run path
     finally
         File.Delete path
+
+/// builds the guards as a module of their own and runs it: the build fails if one of them does not hold
+let private guard (program: Frontend.Checked) =
+    match temporary (snd (compile program Compile.Start.Guards None)) Engine.run with
+    | Ok 0 -> true
+    | Ok _ ->
+        eprintfn "fsz: the guards of this program do not hold"
+        false
+    | Error reason ->
+        eprintfn "fsz: the guards cannot run: %s" reason
+        false
+
+/// runs the module that computes the `Comptime` values and returns the scalars they are made of
+let private evaluate (program: Frontend.Checked) : int64 array option =
+    let scalars = ResizeArray<int64>()
+
+    let read (line: string) =
+        match line.IndexOf Comptime.Marker with
+        | -1 -> printfn "%s" line
+        | at ->
+            // what the computation printed without ending the line
+            printf "%s" (line.Substring(0, at))
+
+            if scalars.Count <= Comptime.Limit then
+                scalars.Add(Int64.Parse(line.AsSpan(at + 1), provider = Globalization.CultureInfo.InvariantCulture))
+
+    let failed (reason: string) =
+        eprintfn "fsz: %s" reason
+        None
+
+    match temporary (snd (compile program Compile.Start.Evaluate None)) (Engine.runReading read) with
+    | Ok 0 when scalars.Count <= Comptime.Limit -> Some(scalars.ToArray())
+    | Ok 0 -> failed $"the Comptime values consist of more than {Comptime.Limit} scalars"
+    | Ok _ -> failed "a Comptime value could not be computed"
+    | Error reason -> failed $"the Comptime values cannot be computed: {reason}"
 
 let private build (options: Options) =
     match Frontend.check options.Sources with
@@ -80,17 +107,25 @@ let private build (options: Options) =
         1
     | Ok program ->
         try
-            let compiler, complete = compile program Compile.Start.Program
+            let compiler, complete = compile program Compile.Start.Program None
 
-            if compiler.HasGuards && not (guard program) then
-                1
-            else
+            // the module is compiled again around the values the build computed
+            let complete =
+                if compiler.HasComptime then
+                    evaluate program
+                    |> Option.map (Some >> compile program Compile.Start.Program >> snd)
+                else
+                    Some complete
+
+            match complete with
+            | Some complete when not compiler.HasGuards || guard program ->
                 write options.Output complete
 
                 if options.Wat then
                     File.WriteAllText(Path.ChangeExtension(options.Output, ".wat"), WasmGc.Emit.Wat.moduleToWat complete)
 
                 0
+            | _ -> 1
         with Unsupported(what, range) ->
             eprintfn "%s(%d,%d): fsz does not compile yet: %s" range.FileName range.StartLine (range.StartColumn + 1) what
             1

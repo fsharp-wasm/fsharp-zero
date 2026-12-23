@@ -162,6 +162,9 @@ let write (fd: int) (text: string) : unit =
 
 let writeLine (fd: int) (text: string) : unit = write fd (concat text "\n")
 
+/// one scalar of a value computed while the program is built (`[<Comptime>]`)
+let comptimeScalar (value: int64) : unit = writeLine 1 (concat "\u0001" (int64ToString value))
+
 /// one subscription of WASI's `poll_oneoff` to the monotonic clock: 48 bytes at 16, its event at 64, their number at 96
 let sleep (milliseconds: int64) : unit =
     if Wasm.memorySize () = 0 then
