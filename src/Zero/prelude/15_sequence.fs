@@ -6,6 +6,26 @@ type KeyValue<'K, 'V> = { Key: 'K; Value: 'V }
 
 type Sequence<'T> = { Start: unit -> (unit -> 'T option) }
 
+/// what `GetEnumerator` gives
+type Enumerator<'T>(next: unit -> 'T option) =
+    let mutable current = Unchecked.defaultof<'T>
+
+    member _.Advance() =
+        match next () with
+        | Some x ->
+            current <- x
+            true
+        | None -> false
+
+    member _.Current = current
+
+    interface System.IDisposable with
+        member _.Dispose() = ()
+
+module Enumerators =
+    let MoveNext_ (items: Enumerator<'a>) = items.Advance()
+    let get_Current_ (items: Enumerator<'a>) = items.Current
+
 module Sequences =
     let make (start: unit -> (unit -> 'a option)) : Sequence<'a> = { Start = start }
 
@@ -45,6 +65,8 @@ module Sequences =
                     Some text.[i]
                 else
                     None)
+
+    let getEnumerator (source: Sequence<'a>) = Enumerator<'a>(source.Start())
 
     let iterate (f: 'a -> unit) (source: Sequence<'a>) =
         let next = source.Start()

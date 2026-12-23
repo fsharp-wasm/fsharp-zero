@@ -43,6 +43,16 @@ module Operators =
                     current.Value <- next
                     Some x)
 
+    let (|Null|NonNull|) (value: 'a) =
+        match box value with
+        | null -> Choice1Of2()
+        | _ -> Choice2Of2 value
+
+    let nonNull (value: 'a) =
+        match box value with
+        | null -> raise (System.NullReferenceException())
+        | _ -> value
+
     let (|Failure|_|) (error: exn) = if Wasm.exceptionKind error = 0 then Some error.Message else None
 
     let inline pown (x: ^T) (n: int) =
@@ -56,6 +66,17 @@ module Operators =
             k <- k / 2
 
         if n < 0 then LanguagePrimitives.GenericOne< ^T > / result else result
+
+module Unchecked =
+    let nonNull (value: 'a) = value
+
+/// `OptimizedClosures`: a function of several arguments is called with all of them at once anyway
+module FSharpFunc =
+    let Adapt (f: 'a -> 'b) = f
+
+module IntrinsicFunctions =
+    let FailInit () : unit =
+        invalidOp "The initialization of an object or value resulted in an object or value being accessed recursively before it was fully initialized."
 
 module FSharpOption =
     let get_IsSome (option: 'a option) = match option with Some _ -> true | None -> false

@@ -223,6 +223,7 @@ let private libraryTypes =
         "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
         "System.Text.StringBuilder", "StringBuilder", "StringBuilders"
         "System.Lazy`1", "Deferred`1", "Deferreds"
+        "System.Collections.Generic.IEnumerator`1", "Enumerator`1", "Enumerators"
     ]
 
 let private methodModules =
@@ -234,6 +235,7 @@ let private methodModules =
         yield "System.Int64", "Int64s"
         yield "System.Double", "Doubles"
         yield "System.Single", "Singles"
+        yield "System.Collections.IEnumerator", "Enumerators"
     ]
 
 /// the types of F# and .NET that a type of the library stands for: the library's name, then the other
@@ -2290,6 +2292,17 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             this.Application(env, inner, innerTypes, innerArguments @ arguments, m)
         | Expr.Val(vref, flags, _) ->
             match vref.LogicalName, arguments with
+            // `OptimizedClosures`: the function itself, with all its arguments
+            | "Invoke", target :: rest when (layout.DelegateTy(this.TypeOf(env, target))).IsSome ->
+                let parts =
+                    rest
+                    |> List.collect (fun argument ->
+                        match stripDebugPoints argument with
+                        | Expr.Op(TOp.Tuple tupInfo, _, parts, _) when not (evalTupInfoIsStruct tupInfo) -> parts
+                        | _ -> [ argument ])
+
+                let ty = (layout.DelegateTy(this.TypeOf(env, target))).Value
+                this.ApplyClosure(notTail env, this.Expr(notTail env, target), ty, parts)
             | "op_PipeRight", value :: f :: rest when not vref.IsLocalRef -> this.Piped(env, value, f, rest, m)
             | "op_PipeLeft", f :: value :: rest when not vref.IsLocalRef ->
                 this.Application(env, f, [], value :: rest, m)
@@ -3182,6 +3195,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     slot, arguments
 
             objects.Dispatch(slot, instance, arguments, false)
+        | "System.Collections.Generic.IEnumerable`1", "GetEnumerator", [ source ] when this.IsSequence types.Head ->
+            this.Library("Sequences", "getEnumerator", [ argsOfAppTy g (stripTyEqns g types.Head) |> List.last ], [ source ])
         | "System.String", "get_Length", [ text ] -> WExpr.ArrayLen text
         | "System.Collections.Generic.KeyValuePair`2", ("get_Key" | "get_Value"), [ pair ] ->
             WExpr.StructGet(pair, (if method.Name = "get_Key" then 0 else 1), layout.WType result)
@@ -3245,6 +3260,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             newException Kind.ArgumentOutOfRange (this.AboutParameter(message, parameter))
         | "System.InvalidOperationException", ".ctor", [ message ] -> newException Kind.InvalidOperation message
         | "System.NotSupportedException", ".ctor", [ message ] -> newException Kind.NotSupported message
+        | "System.NullReferenceException", ".ctor", [] ->
+            newException Kind.NullReference (ir.Literal "Object reference not set to an instance of an object.")
         | "System.OverflowException", ".ctor", [] ->
             newException Kind.Overflow (ir.Literal "Arithmetic operation resulted in an overflow.")
         | "System.Collections.Generic.KeyNotFoundException", ".ctor", [ message ] ->

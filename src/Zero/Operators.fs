@@ -41,6 +41,9 @@ module Kind =
     [<Literal>]
     let Overflow = 9
 
+    [<Literal>]
+    let NullReference = 10
+
     /// the .NET exception types the back end knows: the kinds each stands for (itself and what derives from it)
     let types =
         dict [
@@ -54,6 +57,7 @@ module Kind =
             "System.DivideByZeroException", [ DivideByZero ]
             "System.InvalidCastException", [ InvalidCast ]
             "System.NotSupportedException", [ NotSupported ]
+            "System.NullReferenceException", [ NullReference ]
         ]
 
     let ofType (fullName: string) =

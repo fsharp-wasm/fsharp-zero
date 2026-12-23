@@ -88,6 +88,7 @@ let private primitives =
         "System.InvalidCastException", Shape.Exception
         "System.ArgumentOutOfRangeException", Shape.Exception
         "System.NotSupportedException", Shape.Exception
+        "System.NullReferenceException", Shape.Exception
         "System.StringSplitOptions", Shape.Int32(32, true)
         "System.Object", Shape.Opaque
         "Microsoft.FSharp.Core.Unit", Shape.Int32(0, false)
@@ -179,6 +180,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | "System.Converter`2" -> curried [ args.Head ] args.Tail.Head
             | name when name.StartsWith "System.Func`" -> curried (List.take (args.Length - 1) args) (List.last args)
             | name when name.StartsWith "System.Action`" -> curried args g.unit_ty
+            | name when name.StartsWith "Microsoft.FSharp.Core.OptimizedClosures.FSharpFunc`" ->
+                curried (List.take (args.Length - 1) args) (List.last args)
             | _ -> None
         | _ -> None
 
