@@ -409,7 +409,9 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
                 let fields = this.CaseTypes(tcref, args, case) |> List.map this.WType
 
                 if not fields.IsEmpty then
-                    let fieldDefs = [ for i, ty in List.indexed fields -> field $"_{i}" ty false ]
+                    // the tail of a list cell is written once more by the library, which appends to lists it has just built
+                    let isTail i = i = 1 && tyconRefEq g tcref g.list_tcr_canon
+                    let fieldDefs = [ for i, ty in List.indexed fields -> field $"_{i}" ty (isTail i) ]
                     let index = add $"{tcref.LogicalName}_{case.LogicalName}" (WTypeDef.Struct(tag :: fieldDefs, Some baseIndex))
                     layout.Cases[i] <- index, fields)
 

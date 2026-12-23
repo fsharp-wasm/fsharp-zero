@@ -34,5 +34,8 @@ let zero<'T> () : 'T = instruction ()
 let exceptionKind (error: exn) : int = instruction ()
 let keyNotFound<'T> (message: string) : 'T = instruction ()
 
+/// replaces the tail of a cell, for a list that nobody else has seen yet
+let setTail<'T> (cell: 'T list) (tail: 'T list) : unit = instruction ()
+
 /// the value one above, for the types `..` counts in steps of one
 let successor<'T> (value: 'T) : 'T = instruction ()

@@ -1601,6 +1601,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             match this.OwnMember(result, "get_Zero") with
             | Some(fn, typeArguments) -> (this.CalleeOf(this.EmptyEnv, fn, typeArguments)).Invoke false []
             | None -> defaultOf (resultType ())
+        | "Wasm", "setTail", [ cell; tail ] ->
+            let union = layout.Union(g.list_tcr_canon, typeArguments)
+            let index, _ = union.Cases[g.cons_ucref.Index]
+            effect (WExpr.StructSet(WExpr.Cast(cell, WType.Ref(index, true)), 2, tail))
         | "Wasm", "successor", [ value ] ->
             let one =
                 match resultShape () with

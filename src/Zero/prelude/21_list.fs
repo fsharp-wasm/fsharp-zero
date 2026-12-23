@@ -18,6 +18,27 @@ let tryHead (list: 'a list) =
     | x :: _ -> Some x
     | [] -> None
 
+/// a list built front to back: every cell is made once
+[<Sealed>]
+type private Builder<'a>() =
+    let mutable first: 'a list = []
+    let mutable last: 'a list = []
+
+    member _.Add(value: 'a) =
+        let cell = [ value ]
+
+        if last.IsEmpty then first <- cell else Wasm.setTail last cell
+
+        last <- cell
+
+    /// ends the list with `rest`, which is shared and not copied
+    member _.Close(rest: 'a list) : 'a list =
+        if last.IsEmpty then
+            rest
+        else
+            Wasm.setTail last rest
+            first
+
 let rev (list: 'a list) =
     let mutable result = []
 
@@ -27,34 +48,34 @@ let rev (list: 'a list) =
     result
 
 let append (first: 'a list) (second: 'a list) =
-    let mutable result = second
+    let result = Builder<'a>()
 
-    for x in rev first do
-        result <- x :: result
+    for x in first do
+        result.Add x
 
-    result
+    result.Close second
 
 let singleton (value: 'a) = [ value ]
 let ofSeq (source: Sequence<'a>) = Sequences.toList source
 let toSeq (list: 'a list) = Sequences.ofList list
 
 let map (f: 'a -> 'b) (list: 'a list) =
-    let mutable result = []
+    let result = Builder<'b>()
 
     for x in list do
-        result <- f x :: result
+        result.Add(f x)
 
-    rev result
+    result.Close []
 
 let mapi (f: int -> 'a -> 'b) (list: 'a list) =
-    let mutable result = []
+    let result = Builder<'b>()
     let mutable i = 0
 
     for x in list do
-        result <- f i x :: result
+        result.Add(f i x)
         i <- i + 1
 
-    rev result
+    result.Close []
 
 let map2 (f: 'a -> 'b -> 'c) (first: 'a list) (second: 'b list) =
     let rec go a b result =
@@ -121,24 +142,24 @@ let scan (f: 's -> 'a -> 's) (state: 's) (list: 'a list) =
     rev result
 
 let filter (f: 'a -> bool) (list: 'a list) =
-    let mutable result = []
+    let result = Builder<'a>()
 
     for x in list do
-        if f x then result <- x :: result
+        if f x then result.Add x
 
-    rev result
+    result.Close []
 
 let where (f: 'a -> bool) (list: 'a list) = filter f list
 
 let choose (f: 'a -> 'b option) (list: 'a list) =
-    let mutable result = []
+    let result = Builder<'b>()
 
     for x in list do
         match f x with
-        | Some y -> result <- y :: result
+        | Some y -> result.Add y
         | None -> ()
 
-    rev result
+    result.Close []
 
 let partition (f: 'a -> bool) (list: 'a list) =
     let mutable yes = []
@@ -150,25 +171,24 @@ let partition (f: 'a -> bool) (list: 'a list) =
     rev yes, rev no
 
 let collect (f: 'a -> 'b list) (list: 'a list) =
-    let mutable result = []
+    let result = Builder<'b>()
 
     for x in list do
         for y in f x do
-            result <- y :: result
+            result.Add y
 
-    rev result
+    result.Close []
 
 let concat (lists: 'a list list) = collect id lists
 
 let init (count: int) (f: int -> 'a) =
     if count < 0 then invalidArg "count" "The input must be non-negative."
-    let mutable result = []
+    let result = Builder<'a>()
 
-    for i in count - 1 .. -1 .. 0 do
-        result <- f i :: result
+    for i in 0 .. count - 1 do
+        result.Add(f i)
 
-    // the elements are made last to first; `List.init` calls in this order only for its result
-    result
+    result.Close []
 
 let replicate (count: int) (value: 'a) = init count (fun _ -> value)
 
