@@ -1856,7 +1856,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// `IEnumerable<'T>` and its element, if `ty` is a class of the program that implements it
     member private _.EnumeratedBy(ty: TType) : (TType * TType) option =
         match stripTyEqns g ty with
-        | TType_app(tcref, args, _) when tcref.IsFSharpObjectModelTycon && not tcref.IsFSharpInterfaceTycon ->
+        // FSharp.Core's own classes are sequences too, and `Entries` knows how
+        | TType_app(tcref, args, _) when
+            tcref.IsLocalRef && tcref.IsFSharpObjectModelTycon && not tcref.IsFSharpInterfaceTycon
+            ->
             tcref.ImmediateInterfaceTypesOfFSharpTycon
             |> List.tryPick (fun implemented ->
                 let implemented = instType (mkTyparInst tcref.Typars args) implemented
