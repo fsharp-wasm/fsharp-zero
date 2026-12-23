@@ -81,6 +81,53 @@ let private identity (g: TcGlobals) (v: Val) : string =
         $"{fullName entity}::{v.LogicalName}::{ty}{place}"
     | ParentNone -> string v.Stamp
 
+/// Is a value of this type the address of a variable that is read and written through it?  `this` of a struct and what
+/// only reads an immutable struct (`inref`) are the value itself
+let private byAddress (g: TcGlobals) (ty: TType) =
+    isByrefTy g ty
+    && not (isInByrefTy g ty && isImmutableStruct g (destByrefTy g ty))
+
+/// The mutable local whose address this is
+let private (|AddressOfLocal|_|) (e: Expr) =
+    match stripDebugPoints e with
+    | Expr.Op(TOp.LValueOp(LAddrOf _, vref), _, [], _) when
+        vref.Deref.IsMutable && not vref.Deref.HasDeclaringEntity
+        ->
+        ValueSome vref.Deref
+    | _ -> ValueNone
+
+/// The mutable locals in `expr` whose address goes to a `byref`: an argument of an F# function or `let r = &x`.  Each of
+/// them lives in a reference cell, which is what the `byref` is
+let private addressed (g: TcGlobals) (found: HashSet<Stamp>) (expr: Expr) =
+    let note (formal: TType) (argument: Expr) =
+        match argument with
+        | AddressOfLocal v when byAddress g formal -> found.Add v.Stamp |> ignore
+        | _ -> ()
+
+    let folder =
+        { ExprFolder0 with
+            exprIntercept =
+                fun _ next state e ->
+                    match e with
+                    | Expr.App(Expr.Val(f, _, _), _, _, arguments, _) ->
+                        let domains, _ = stripFunTy g (snd (tryDestForallTy g f.Type))
+                        // the receiver of a method is not handed on as an address
+                        let skip = if f.IsInstanceMember && not f.IsExtensionMember then 1 else 0
+
+                        for domain, argument in Seq.zip (List.skip (min skip domains.Length) domains) (Seq.skip (min skip arguments.Length) arguments) do
+                            match stripDebugPoints argument with
+                            | Expr.Op(TOp.Tuple _, _, elements, _) when isRefTupleTy g domain ->
+                                for formal, element in Seq.zip (destRefTupleTy g domain) elements do
+                                    note formal element
+                            | _ -> note domain argument
+                    | Expr.Let(TBind(alias, value, _), _, _, _) -> note alias.Type value
+                    | _ -> ()
+
+                    next state e
+        }
+
+    FoldExpr folder () expr
+
 let private localName (v: Val) =
     let name = $"{v.LogicalName}_{v.Stamp}"
     if v.IsMutable then mutableName name else name
@@ -329,6 +376,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     let pending = Queue<unit -> unit>()
     let libraryInits = ResizeArray<WExpr>()
     let statics = Dictionary<string, string>()
+    /// mutable locals that live in a reference cell because their address is passed on
+    let boxed = HashSet<Stamp>()
     /// the static constructors of generic types
     let genericStatics = Dictionary<Stamp, Function>()
     let initialisers = ResizeArray<unit -> WExpr>()
@@ -496,6 +545,22 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         let keep (value: WExpr) (next: WExpr -> WExpr) =
             if needsLocals then ir.Bind(value, next) else next value
 
+        // the cell itself where a `byref` asks for the address of a local that lives in one
+        // and what a `byref` points to where its value is asked for, as by a method of a struct
+        let passed (formal: TType) (e: Expr) =
+            match e with
+            | AddressOfLocal v when boxed.Contains v.Stamp && isRefCellTy g formal -> ValueSome(this.Local(env, v))
+            | _ when not (isRefCellTy g formal) ->
+                match this.CellOfExpr(env, e) with
+                | ValueSome(cell, element) -> ValueSome(WExpr.StructGet(cell, 0, element))
+                | ValueNone -> ValueNone
+            | _ -> ValueNone
+
+        let item (formal: TType) (e: Expr) =
+            match passed formal e with
+            | ValueSome cell -> cell
+            | ValueNone -> this.Expr(env, e)
+
         let rec each (groups: TType list list) (arguments: Expr list) (compiled: WExpr list) =
             match groups, arguments with
             | group :: groups, argument :: arguments ->
@@ -504,15 +569,19 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 match group, strip argument with
                 | [], _ -> andThen [ this.Expr(env, argument) ] (next [])
                 | [ formal ], _ ->
-                    let value = this.Adapt(this.Expr(env, argument), this.TypeOf(env, argument), formal)
+                    let value =
+                        match passed formal argument with
+                        | ValueSome cell -> cell
+                        | ValueNone -> this.Adapt(this.Expr(env, argument), this.TypeOf(env, argument), formal)
+
                     keep value (fun v -> next [ v ])
                 | _, Expr.Op(TOp.Tuple _, _, items, _) when items.Length = group.Length ->
-                    let rec items' (items: Expr list) values =
+                    let rec items' (items: (TType * Expr) list) values =
                         match items with
                         | [] -> next values
-                        | item :: items -> keep (this.Expr(env, item)) (fun v -> items' items (values @ [ v ]))
+                        | (formal, e) :: items -> keep (item formal e) (fun v -> items' items (values @ [ v ]))
 
-                    items' items []
+                    items' (List.zip group items) []
                 | _ ->
                     ir.Bind(
                         this.Expr(env, argument),
@@ -626,7 +695,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     member private this.CompileFunction(name: string, fn: Function, types: TyparInstantiation) =
         let parameters =
             [
-                for v in fn.Captures @ List.concat fn.Groups -> v, (localName v, layout.WType(instType types v.Type))
+                for v in fn.Captures @ List.concat fn.Groups -> v, (localName v, layout.WType(this.ParameterType(types, v)))
             ]
 
         let env =
@@ -670,7 +739,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
         {
             Prefix = [ for v in fn.Captures -> this.Local(env, v) ]
-            Groups = [ for group in fn.Groups -> [ for v in group -> instType types v.Type ] ]
+            Groups = [ for group in fn.Groups -> [ for v in group -> this.ParameterType(types, v) ] ]
             Result = result
             Invoke =
                 fun tail values ->
@@ -709,8 +778,36 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// writes a mutable local or module value
     member private this.Store(env: Env, vref: ValRef, value: WExpr) : WExpr =
         match env.Names.TryFind vref.Deref.Stamp with
+        | Some(name, ty) when boxed.Contains vref.Deref.Stamp ->
+            effect (WExpr.StructSet(WExpr.LocalGet(name, ty), 0, value))
         | Some(name, _) -> WExpr.Assign(name, value)
         | None -> WExpr.GlobalSet(this.ValueGlobal(vref.Deref, layout.WType vref.Deref.Type), value)
+
+    /// The type of a parameter: a `byref` is the reference cell of the variable it points to
+    member private _.ParameterType(types: TyparInstantiation, v: Val) : TType =
+        let ty = instType types v.Type
+
+        if byAddress g v.Type && not v.IsMemberThisVal then
+            mkRefCellTy g (destByrefTy g ty)
+        else
+            ty
+
+    /// The reference cell a `byref` value holds, and the type in it
+    member private this.Cell(env: Env, vref: ValRef) : (WExpr * WType) voption =
+        match env.Names.TryFind vref.Deref.Stamp with
+        | Some(name, ty) when isByrefTy g vref.Type ->
+            let element = destByrefTy g vref.Type
+
+            if ty = this.WType(env, mkRefCellTy g element) then
+                ValueSome(WExpr.LocalGet(name, ty), this.WType(env, element))
+            else
+                ValueNone
+        | _ -> ValueNone
+
+    member private this.CellOfExpr(env: Env, e: Expr) =
+        match stripDebugPoints e with
+        | Expr.Val(vref, _, _) -> this.Cell(env, vref)
+        | _ -> ValueNone
 
     member private _.Local(env: Env, v: Val) : WExpr =
         match env.Names.TryFind v.Stamp with
@@ -795,7 +892,16 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         let v = vref.Deref
 
         match env.Names.TryFind v.Stamp with
-        | Some(name, ty) -> this.ApplyClosure(env, WExpr.LocalGet(name, ty), this.Instantiate(env, v.Type), arguments)
+        | Some(name, ty) ->
+            let local = WExpr.LocalGet(name, ty)
+
+            let value =
+                if boxed.Contains v.Stamp then
+                    WExpr.StructGet(local, 0, this.WType(env, v.Type))
+                else
+                    local
+
+            this.ApplyClosure(env, value, this.Instantiate(env, v.Type), arguments)
         | None ->
             match functions.TryGetValue(identity g v) with
             | _ when constructors.ContainsKey(identity g v) ->
@@ -2469,12 +2575,29 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     destByrefTy g v.Type
                 | _ -> v.Type
 
-            let compiled = this.Expr(notTail env, value)
+            let compiled, declared =
+                match value with
+                // `let r = &x` of a local in a cell: the cell
+                | AddressOfLocal x when boxed.Contains x.Stamp && byAddress g v.Type ->
+                    this.Local(env, x), mkRefCellTy g (destByrefTy g v.Type)
+                // a `let mutable` whose address is passed on starts as its cell
+                | _ when boxed.Contains v.Stamp ->
+                    let cellTy = mkRefCellTy g v.Type
+                    let instantiated = this.Instantiate(env, cellTy)
+
+                    WExpr.StructNew(
+                        layout.RecordType(this.RefCell(instantiated, v.Range)),
+                        [ this.Expr(notTail env, value) ],
+                        layout.WType instantiated
+                    ),
+                    cellTy
+                | _ -> this.Expr(notTail env, value), declared
+
             let name = localName v
             let ty = this.WType(env, declared)
             let env = { env with Names = env.Names.Add(v.Stamp, (name, ty)) }
 
-            if v.IsMutable then
+            if v.IsMutable && not (boxed.Contains v.Stamp) then
                 WExpr.LetMut(name, compiled, body env)
             else
                 WExpr.Let(name, compiled, body env)
@@ -2996,9 +3119,20 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             | None -> unsupported m "reraise outside a handler"
         // a method on a value of a type parameter takes the address of a copy: the values here are not changed by it
         | TOp.LValueOp(LAddrOf _, vref), [] when
-            not vref.IsMutable || vref.LogicalName = "copyOfStruct" || this.ReadsStruct(env, whole)
+            not vref.IsMutable
+            || vref.LogicalName = "copyOfStruct"
+            || boxed.Contains vref.Deref.Stamp
+            || this.ReadsStruct(env, whole)
             ->
             this.Expr(env, exprForValRef m vref)
+        | TOp.LValueOp(LByrefGet, vref), [] ->
+            match this.Cell(env, vref) with
+            | ValueSome(cell, element) -> WExpr.StructGet(cell, 0, element)
+            | ValueNone -> this.Expr(env, exprForValRef m vref)
+        | TOp.LValueOp(LByrefSet, vref), [ assigned ] ->
+            match this.Cell(env, vref) with
+            | ValueSome(cell, _) -> effect (WExpr.StructSet(cell, 0, value assigned))
+            | ValueNone -> unsupported m "writing through this address"
         | TOp.LValueOp(LSet, vref), [ assigned ] ->
             effect (this.Store(env, vref, value assigned))
         | TOp.ILAsm(instructions, returns), _ -> this.Assembly(env, instructions, arguments, instTypes env.Types returns, m)
@@ -3167,12 +3301,18 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         : WExpr =
         let inner = notTail env
 
-        // the receiver of a method of a struct, or of a type parameter, is passed by address: the value is meant
+        // the receiver of a method of a struct, or of a type parameter, is passed by address: the value is meant.  A
+        // `byref` handed on to an argument is its cell, as an `out` parameter of the library takes one
+        let receivers = arguments.Length - method.ArgTypes.Length
+
         let types =
             [
-                for e in arguments ->
+                for i, e in List.indexed arguments ->
                     let ty = this.TypeOf(env, e)
-                    if isByrefTy g ty then destByrefTy g ty else ty
+
+                    if not (isByrefTy g ty) then ty
+                    elif i >= receivers && (this.CellOfExpr(env, e)).IsSome then mkRefCellTy g (destByrefTy g ty)
+                    else destByrefTy g ty
             ]
 
         let values =
@@ -3180,7 +3320,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             |> List.mapi (fun i e ->
                 match replaced with
                 | Some(at, _, value) when at = i -> value
-                | _ -> this.Expr(inner, e))
+                | _ ->
+                    match this.CellOfExpr(env, e) with
+                    | ValueSome(cell, element) when i < receivers -> WExpr.StructGet(cell, 0, element)
+                    | _ -> this.Expr(inner, e))
 
         let types =
             match replaced with
@@ -3363,10 +3506,16 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
             for binding in bindings do
                 match binding with
-                | ModuleOrNamespaceBinding.Binding binding -> this.DeclareBinding(binding, isLibrary)
+                | ModuleOrNamespaceBinding.Binding(TBind(_, value, _) as binding) ->
+                    addressed g boxed value
+                    this.DeclareBinding(binding, isLibrary)
                 | ModuleOrNamespaceBinding.Module(_, contents) -> this.Declare(contents, isLibrary)
-        | TMDefLet(binding, _) -> this.DeclareBinding(binding, isLibrary)
+        | TMDefLet((TBind(_, value, _) as binding), _) ->
+            addressed g boxed value
+            this.DeclareBinding(binding, isLibrary)
         | TMDefDo(e, _) ->
+            addressed g boxed e
+
             if not isLibrary then
                 initialisers.Add(fun () ->
                     if mode = Start.Evaluate then
