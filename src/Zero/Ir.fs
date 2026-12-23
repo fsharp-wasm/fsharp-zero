@@ -17,10 +17,17 @@ let andAlso a b = WExpr.If(a, b, i32 0, WType.I32)
 let orElse a b = WExpr.If(a, i32 1, b, WType.I32)
 
 /// runs `statements` for their effects, then yields `value`
+/// what a statement does: sequences in it are inlined, and a constant, whose value nobody takes, is left out
+let rec private actions (statement: WExpr) : WExpr list =
+    match statement with
+    | WExpr.Sequence inner -> List.collect actions inner
+    | WExpr.Const _ -> []
+    | _ -> [ statement ]
+
 let andThen (statements: WExpr list) (value: WExpr) =
-    match statements with
+    match List.collect actions statements with
     | [] -> value
-    | _ -> WExpr.Sequence(statements @ [ value ])
+    | statements -> WExpr.Sequence(statements @ [ value ])
 
 let effect e = andThen [ e ] unitValue
 

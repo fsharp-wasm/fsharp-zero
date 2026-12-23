@@ -2388,6 +2388,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                         match test with
                         | DecisionTreeTest.Const(Const.String text) ->
                             this.Runtime("equalStrings", [ scrutinee; ir.Literal text ])
+                        | DecisionTreeTest.Const(Const.Bool true) -> scrutinee
+                        | DecisionTreeTest.Const(Const.Bool false) -> isZero scrutinee
                         | DecisionTreeTest.Const c -> compare WCompareOp.Eq scrutinee (this.Constant(c, inputType, m))
                         | DecisionTreeTest.IsNull -> WExpr.RefIsNull scrutinee
                         | DecisionTreeTest.IsInst(_, target) ->
