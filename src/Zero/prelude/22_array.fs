@@ -36,7 +36,13 @@ let fill (array: 'a[]) (start: int) (count: int) (value: 'a) =
     for i in start .. start + count - 1 do
         array.[i] <- value
 
-let map (f: 'a -> 'b) (array: 'a[]) = init array.Length (fun i -> f array.[i])
+let map (f: 'a -> 'b) (array: 'a[]) =
+    let result = Array.zeroCreate<'b> array.Length
+
+    for i in 0 .. array.Length - 1 do
+        result.[i] <- f array.[i]
+
+    result
 let mapi (f: int -> 'a -> 'b) (array: 'a[]) = init array.Length (fun i -> f i array.[i])
 let indexed (array: 'a[]) = init array.Length (fun i -> i, array.[i])
 
@@ -77,6 +83,14 @@ let rev (array: 'a[]) = init array.Length (fun i -> array.[array.Length - 1 - i]
 let toList (array: 'a[]) = ListModule.ofArray array
 let ofList (list: 'a list) = ListModule.toArray list
 
+let rangeInt32 (first: int) (step: int) (last: int) : int[] =
+    let result = Array.zeroCreate<int> (IntRanges.count first step last)
+
+    for i in 0 .. result.Length - 1 do
+        result.[i] <- first + i * step
+
+    result
+
 let append (first: 'a[]) (second: 'a[]) =
     let result = Array.zeroCreate<'a> (first.Length + second.Length)
     blit first 0 result 0 first.Length
@@ -84,10 +98,28 @@ let append (first: 'a[]) (second: 'a[]) =
     result
 
 let choose (f: 'a -> 'b option) (array: 'a[]) =
-    ofList (ListModule.choose f (toList array))
+    let kept = Array.zeroCreate<'b> array.Length
+    let mutable count = 0
+
+    for x in array do
+        match f x with
+        | Some y ->
+            kept.[count] <- y
+            count <- count + 1
+        | None -> ()
+
+    if count = kept.Length then kept else sub kept 0 count
 
 let filter (f: 'a -> bool) (array: 'a[]) =
-    ofList (ListModule.filter f (toList array))
+    let kept = Array.zeroCreate<'a> array.Length
+    let mutable count = 0
+
+    for x in array do
+        if f x then
+            kept.[count] <- x
+            count <- count + 1
+
+    if count = kept.Length then kept else sub kept 0 count
 
 let where (f: 'a -> bool) (array: 'a[]) = filter f array
 let collect (f: 'a -> 'b[]) (array: 'a[]) = ofList (ListModule.collect (fun x -> toList (f x)) (toList array))
@@ -118,8 +150,7 @@ let forall (f: 'a -> bool) (array: 'a[]) = not (exists (fun x -> not (f x)) arra
 let contains (value: 'a) (array: 'a[]) = exists (fun x -> x = value) array
 let zip (first: 'a[]) (second: 'b[]) = init first.Length (fun i -> first.[i], second.[i])
 
-let sortWith (order: 'a -> 'a -> int) (array: 'a[]) =
-    ofList (ListModule.sortWith order (toList array))
+let sortWith (order: 'a -> 'a -> int) (array: 'a[]) = Sorting.merge order (copy array)
 
 let sort (array: 'a[]) = sortWith compare array
 let sortDescending (array: 'a[]) = sortWith (fun a b -> compare b a) array

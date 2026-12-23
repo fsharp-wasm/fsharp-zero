@@ -73,19 +73,34 @@ let compareStrings (first: string) (second: string) : int =
 
 // ── integers ─────────────────────────────────────────────────────────────────
 
+/// digits are written from the end of a buffer that is used again for every number
+let private scratch = Array.zeroCreate<char> 64
+
+let private symbol (letters: int) (digit: int) : char =
+    char (if digit < 10 then int '0' + digit else letters + digit - 10)
+
 let digits (value: uint64) (radix: uint64) (upper: bool) : string =
-    let chars = Array.zeroCreate<char> 64
     let letters = if upper then int 'A' else int 'a'
-    let mutable n = value
     let mutable at = 64
+    let mutable wide = value
 
-    while at = 64 || n <> 0UL do
-        let digit = int (n % radix)
+    // 64 bit division only while the number needs it
+    while wide > 0xFFFFFFFFUL do
         at <- at - 1
-        chars.[at] <- char (if digit < 10 then int '0' + digit else letters + digit - 10)
-        n <- n / radix
+        scratch.[at] <- symbol letters (int (wide % radix))
+        wide <- wide / radix
 
-    ofChars chars at (64 - at)
+    let divisor = uint32 radix
+    let mutable narrow = uint32 wide
+    let mutable more = true
+
+    while more do
+        at <- at - 1
+        scratch.[at] <- symbol letters (int (narrow % divisor))
+        narrow <- narrow / divisor
+        more <- narrow <> 0u
+
+    ofChars scratch at (64 - at)
 
 let uint64ToString (value: uint64) : string = digits value 10UL false
 

@@ -320,22 +320,20 @@ let pairwise (list: 'a list) =
 
 /// merge sort: stable
 let sortWith (order: 'a -> 'a -> int) (list: 'a list) =
-    let rec merge a b result =
-        match a, b with
-        | x :: ar, y :: br ->
-            if order x y <= 0 then merge ar b (x :: result)
-            else merge a br (y :: result)
-        | [], rest
-        | rest, [] -> append (rev result) rest
+    let items = Array.zeroCreate<'a> (length list)
+    let mutable at = 0
 
-    let rec sort n (items: 'a list) =
-        if n <= 1 then
-            truncate n items
-        else
-            let half = n / 2
-            merge (sort half items) (sort (n - half) (skip half items)) []
+    for x in list do
+        items.[at] <- x
+        at <- at + 1
 
-    sort (length list) list
+    let sorted = Sorting.merge order items
+    let mutable result = []
+
+    for i in sorted.Length - 1 .. -1 .. 0 do
+        result <- sorted.[i] :: result
+
+    result
 
 let sort (list: 'a list) = sortWith compare list
 let sortDescending (list: 'a list) = sortWith (fun a b -> compare b a) list
@@ -408,6 +406,14 @@ let ofArray (array: 'a[]) =
     result
 
 let empty<'a> : 'a list = []
+
+let rangeInt32 (first: int) (step: int) (last: int) : int list =
+    let mutable result = []
+
+    for k in IntRanges.count first step last - 1 .. -1 .. 0 do
+        result <- (first + k * step) :: result
+
+    result
 
 let exactlyOne (list: 'a list) =
     match list with

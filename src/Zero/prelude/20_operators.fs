@@ -96,6 +96,47 @@ module FSharpList =
 
         get_Head rest
 
+/// `count` integers from `first`, `step` apart
+module IntRanges =
+    let count (first: int) (step: int) (last: int) : int =
+        if step = 0 then invalidArg "step" "The step of a range cannot be zero."
+        elif (step > 0 && last < first) || (step < 0 && last > first) then 0
+        else int ((int64 last - int64 first) / int64 step) + 1
+
+module Sorting =
+    /// stable merge sort; `items` is used as scratch, the result is `items` or a buffer of its size
+    let merge (order: 'a -> 'a -> int) (items: 'a[]) : 'a[] =
+        let length = items.Length
+        let mutable source = items
+        let mutable target = Array.zeroCreate<'a> length
+        let mutable width = 1
+
+        while width < length do
+            let mutable start = 0
+
+            while start < length do
+                let middle = if length - start > width then start + width else length
+                let finish = if length - middle > width then middle + width else length
+                let mutable left = start
+                let mutable right = middle
+
+                for at in start .. finish - 1 do
+                    if left < middle && (right >= finish || order source.[left] source.[right] <= 0) then
+                        target.[at] <- source.[left]
+                        left <- left + 1
+                    else
+                        target.[at] <- source.[right]
+                        right <- right + 1
+
+                start <- finish
+
+            let merged = target
+            target <- source
+            source <- merged
+            width <- if width > length / 2 then length else width * 2
+
+        source
+
 module OptionModule =
     let isSome (option: 'a option) = match option with Some _ -> true | None -> false
     let isNone (option: 'a option) = match option with Some _ -> false | None -> true

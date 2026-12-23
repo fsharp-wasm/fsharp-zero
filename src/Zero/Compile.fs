@@ -87,6 +87,11 @@ let rec private strip (e: Expr) =
     | Expr.DebugPoint(_, inner) -> strip inner
     | _ -> e
 
+let rec private stripCoerce (e: Expr) =
+    match strip e with
+    | Expr.Op(TOp.Coerce, _, [ e ], _) -> stripCoerce e
+    | e -> e
+
 /// without the type variables inference left open, which nothing depends on
 let rec private unchoose (e: Expr) =
     match strip e with
@@ -149,6 +154,24 @@ let private printers =
 /// the attribute of a guard: a function the build runs, and fails when it returns false
 [<Literal>]
 let private guardAttribute = "FSharp.Zero.GuardAttribute"
+
+/// `a .. b` or `a .. step .. b` over `int`, as the source of a collection
+[<return: Struct>]
+let private (|IntRange|_|) (g: TcGlobals) (e: Expr) =
+    let rec range (e: Expr) =
+        match stripCoerce e with
+        | Expr.App(f, _, _, arguments, _) ->
+            match strip f, arguments with
+            | Expr.Val(vref, _, _), [ inner ] when vref.LogicalName = "seq" -> range inner
+            | Expr.Val(vref, _, _), [ first; last ] when vref.LogicalName = "op_Range" -> ValueSome(first, None, last)
+            | Expr.Val(vref, _, _), [ first; step; last ] when vref.LogicalName = "op_RangeStep" ->
+                ValueSome(first, Some step, last)
+            | _ -> ValueNone
+        | _ -> ValueNone
+
+    match range e with
+    | ValueSome(first, _, _) as found when typeEquiv g (tyOfExpr g first) g.int32_ty -> found
+    | _ -> ValueNone
 
 /// What the module does when it starts
 [<RequireQualifiedAccess>]
@@ -599,9 +622,28 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             | Parent entity -> shortName (fullName entity)
             | ParentNone -> ""
 
-        if printers.Contains name then
-            this.Print(env, name, typeArguments, arguments, m)
-        else
+        match name, arguments with
+        | _ when printers.Contains name -> this.Print(env, name, typeArguments, arguments, m)
+        // `[ a .. b ]` and `[| a .. b |]` are filled directly instead of through a sequence
+        | ("toList" | "toArray" | "ofSeq"), [ IntRange g (first, step, last) ] ->
+            let value (e: Expr) = this.Expr(notTail env, e)
+
+            let owner =
+                if container = "ArrayModule" || name = "toArray" then
+                    "ArrayModule"
+                else
+                    "ListModule"
+
+            let step =
+                match step with
+                | Some step -> value step
+                | None -> i32 1
+
+            ir.BindAll(
+                [ value first; step; value last ],
+                fun bounds -> this.Library(owner, "rangeInt32", [], bounds)
+            )
+        | _ ->
             match library.TryGetValue(struct (container, name)) with
             | true, fn ->
                 let (ValReprInfo(_, groups, _)) = arityOfVal vref.Deref
@@ -2432,11 +2474,6 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
         let name = localName x
         let elementType = this.WType(env, x.Type)
         let inner = { env with Names = env.Names.Add(x.Stamp, (name, elementType)) }
-
-        let rec stripCoerce (e: Expr) =
-            match strip e with
-            | Expr.Op(TOp.Coerce, _, [ e ], _) -> stripCoerce e
-            | e -> e
 
         let sourceType, compiled =
             match this.Entries sourceType with
