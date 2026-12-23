@@ -59,7 +59,7 @@ dotnet src/Zero/bin/Release/net10.0/fsz.dll build App.fs -o app.wasm   # also: c
 
 **Compiles:** functions, closures, recursion and tail calls; generics by monomorphisation; records, unions, tuples, anonymous records, enums; classes, inheritance, interfaces, object expressions, `obj` and type tests;
 exceptions, `use`; `List`, `Array`, `Seq`, `Map`, `Set`, `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings;
-number parsing, `System.Math` and `MathF`; enumerators by hand, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members; `async`; several files. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
+number parsing, `System.Math` and `MathF`; `static let` (also in generic types), enumerators by hand, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members; `async`; several files. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
 
 **Does not yet:** project files and referenced assemblies; `task`, threads and cancellation; events; `byref` parameters (out parameters work); two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
 a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; `System.IO`; .NET types beyond those in the base library.
@@ -70,21 +70,24 @@ Gates (2026-12-23, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 40 of 40 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 41 of 41 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 57 files with their test suites and their own test framework | 290 of 290 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
+| `tests/zero/resources.sh` | every resource text of the compiler is the same without resources and reflection (.NET) | 1812 of 1812 |
 
 `fsz check` on other libraries of ours (2026-12-23): `FSharp.Math`, the scene graph, widgets and charts have no gap. Open: `GlyphAura` (`Span`, `Memory`, `Matrix3x2`, `DateTime`), `FSharp.Wasm.Protocol` and `Ghost`
 (`System.IO`, `Encoding`, `ConcurrentQueue`, cancellation).
 
 ### Towards compiling itself
 
-`fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with the generated `FSComp.fs`; `--define:COMPILER`, the framework defines, `--checknulls+`), 2026-12-23: the front end checks them, and the back end
-names about 120 kinds of gaps at 1968 places.
+`fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`), 2026-12-23: the front end checks them,
+and the back end names 114 kinds of gaps at 144 places.
 
-- 1823 of the places are `FSComp.fs`, the generated resource strings, which look their formats up by reflection. The generator has to write plain functions for fsz.
-- Most other kinds are the platform under the compiler: `System.IO`, `Encoding`, `Path`, diagnostics and metrics, reflection, `DateTime`, `ConditionalWeakTable`, `WeakReference`, `ImmutableArray`.
+- Most kinds are the platform under the compiler: `System.IO`, `Encoding`, `Path`, diagnostics and metrics, reflection, `DateTime`, `ConditionalWeakTable`, `WeakReference`, `ImmutableArray`.
 - In the language: comparers (`HashIdentity`, `FastGenericComparer`, a `Dictionary` with a comparer), general `byref` (`&x`), a mutable struct's fields by address, two IL instructions.
+
+`FSComp.fs`, the resource texts, was 1823 of the first count's 1968 places: it looks its formats up by reflection. Its generator now also writes, under `FSZ`, every message as a plain function; without the define the file compiles
+to what it compiled to before. `tests/zero/resources.sh` asks all 1812 messages from both versions: 0 differences.
 
 The first run did not finish: a recursive inner generic function was instantiated without end (fixed, `cases/generic-recursion.fs`).
 
