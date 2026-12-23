@@ -377,7 +377,7 @@ let inline sum (list: ^T list) =
     let mutable acc = Wasm.zero< ^T > ()
 
     for x in list do
-        acc <- acc + x
+        acc <- Checked.(+) acc x
 
     acc
 
@@ -385,7 +385,7 @@ let inline sumBy (f: 'a -> ^U) (list: 'a list) =
     let mutable acc = Wasm.zero< ^U > ()
 
     for x in list do
-        acc <- acc + f x
+        acc <- Checked.(+) acc (f x)
 
     acc
 

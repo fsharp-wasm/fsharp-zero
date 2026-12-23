@@ -254,7 +254,7 @@ module SeqModule =
 
         while more do
             match next () with
-            | Some x -> acc <- acc + x
+            | Some x -> acc <- Checked.(+) acc x
             | None -> more <- false
 
         acc
@@ -266,7 +266,7 @@ module SeqModule =
 
         while more do
             match next () with
-            | Some x -> acc <- acc + f x
+            | Some x -> acc <- Checked.(+) acc (f x)
             | None -> more <- false
 
         acc

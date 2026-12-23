@@ -171,7 +171,7 @@ let inline sum (array: ^T[]) =
     let mutable acc = Wasm.zero< ^T > ()
 
     for i in 0 .. array.Length - 1 do
-        acc <- acc + array.[i]
+        acc <- Checked.(+) acc array.[i]
 
     acc
 
@@ -179,7 +179,7 @@ let inline sumBy (f: 'a -> ^U) (array: 'a[]) =
     let mutable acc = Wasm.zero< ^U > ()
 
     for i in 0 .. array.Length - 1 do
-        acc <- acc + f array.[i]
+        acc <- Checked.(+) acc (f array.[i])
 
     acc
 

@@ -161,6 +161,48 @@ let sleep (milliseconds: int64) : unit =
     Wasm.store32 44 (int (nanoseconds >>> 32))
     Wasm.pollOneoff 16 64 1 96 |> ignore
 
+// ── checked arithmetic (`open Checked`, and the sums of FSharp.Core) ──
+
+let private overflow () : 'a = raise (System.OverflowException())
+
+let checkedRange (value: int64) (low: int64) (high: int64) : int64 =
+    if value < low || value > high then overflow () else value
+
+let checkedMax (value: uint64) (high: uint64) : uint64 =
+    if value > high then overflow () else value
+
+/// strictly between the bounds, so that truncation stays inside the target; NaN is outside
+let checkedFloat (value: float) (above: float) (below: float) : float =
+    if value > above && value < below then value else overflow ()
+
+let checkedAdd (a: int64) (b: int64) : int64 =
+    let r = a + b
+    if (a ^^^ r) &&& (b ^^^ r) < 0L then overflow () else r
+
+let checkedSubtract (a: int64) (b: int64) : int64 =
+    let r = a - b
+    if (a ^^^ b) &&& (a ^^^ r) < 0L then overflow () else r
+
+let checkedMultiply (a: int64) (b: int64) : int64 =
+    if a = 0L then
+        0L
+    elif a = -1L && b = System.Int64.MinValue then
+        overflow ()
+    else
+        let r = a * b
+        if r / a <> b then overflow () else r
+
+let checkedAddUnsigned (a: uint64) (b: uint64) : uint64 =
+    let r = a + b
+    if r < a then overflow () else r
+
+let checkedSubtractUnsigned (a: uint64) (b: uint64) : uint64 =
+    if a < b then overflow () else a - b
+
+let checkedMultiplyUnsigned (a: uint64) (b: uint64) : uint64 =
+    let r = a * b
+    if a <> 0UL && r / a <> b then overflow () else r
+
 // ── printf ───────────────────────────────────────────────────────────────────
 // flags: 1 '-', 2 '0', 4 '+', 8 ' '
 
@@ -215,6 +257,7 @@ let private exceptionName (kind: int) =
     | 6 -> "System.InvalidCastException"
     | 7 -> "System.ArgumentOutOfRangeException"
     | 8 -> "System.NotSupportedException"
+    | 9 -> "System.OverflowException"
     | _ -> "System.Exception"
 
 /// what .NET prints for an exception nobody caught, and its exit code on Unix

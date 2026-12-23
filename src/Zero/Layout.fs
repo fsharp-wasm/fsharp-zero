@@ -34,6 +34,13 @@ type Shape =
     /// `obj` and type variables nothing ever fixed
     | Opaque
 
+    /// a number without a fraction; not bool (1 bit) and not unit
+    member this.IsIntegral =
+        match this with
+        | Int32(bits, _) -> bits > 1
+        | Int64 _ -> true
+        | _ -> false
+
     member this.IsFloat =
         match this with
         | Float32
@@ -68,6 +75,8 @@ let private primitives =
         "System.InvalidOperationException", Shape.Exception
         "System.Collections.Generic.KeyNotFoundException", Shape.Exception
         "System.DivideByZeroException", Shape.Exception
+        "System.ArithmeticException", Shape.Exception
+        "System.OverflowException", Shape.Exception
         "System.InvalidCastException", Shape.Exception
         "System.ArgumentOutOfRangeException", Shape.Exception
         "System.NotSupportedException", Shape.Exception

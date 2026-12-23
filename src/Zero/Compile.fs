@@ -1579,6 +1579,14 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             // the parameters of a static member come as one tupled group or curried
             callee.Invoke false values
 
+        | "Checked", ("op_Addition" | "op_Subtraction" | "op_Multiply"), [ a; b ] when (shape 0).IsIntegral ->
+            this.CheckedArithmetic(m, name, shape 0, a, b)
+        | "Checked", "op_UnaryNegation", [ a ] when (shape 0).IsIntegral ->
+            let zero = ops.Convert(m, shape 0, Shape.Int32(32, true), i32 0)
+            this.CheckedArithmetic(m, "op_Subtraction", shape 0, zero, a)
+        | "Checked", _, [ a ] when (resultShape ()).IsIntegral && not (shape 0).IsString ->
+            this.CheckedConvert(m, resultShape (), shape 0, a)
+
         // operators of FSharp.Core's types that the library stands for: `+` and `-` of sets
         | _, ("op_Addition" | "op_Subtraction"), [ _; _ ] when (this.Collection types.Head).IsSome ->
             match stripTyEqns g types.Head with
@@ -1767,6 +1775,68 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                 | _ -> this.Runtime("write", [ i32 2; line ])
 
             this.Formatted(env, consume, List.head typeArguments, arguments, m)
+
+    /// `open Checked`: what does not fit the type raises, as under .NET
+    member private this.CheckedArithmetic(m: range, operator: string, shape: Shape, a: WExpr, b: WExpr) : WExpr =
+        let signed, bits =
+            match shape with
+            | Shape.Int32(bits, signed) -> signed, bits
+            | Shape.Int64 signed -> signed, 64
+            | _ -> unsupported m "checked arithmetic on this type"
+
+        let verb =
+            match operator with
+            | "op_Addition" -> "Add"
+            | "op_Subtraction" -> "Subtract"
+            | _ -> "Multiply"
+
+        if bits = 64 then
+            let name = if signed then $"checked{verb}" else $"checked{verb}Unsigned"
+            this.Runtime(name, [ a; b ])
+        else
+            // exact in 64 bits, then held against the bounds of the type
+            let wide = Shape.Int64 true
+            let widen e = ops.Convert(m, wide, shape, e)
+            let exact = ops.Arithmetic(m, operator, wide, widen a, widen b)
+            this.CheckedConvert(m, shape, (if signed then wide else Shape.Int64 false), exact)
+
+    member private this.CheckedConvert(m: range, target: Shape, source: Shape, value: WExpr) : WExpr =
+        let signed, bits =
+            match target with
+            | Shape.Int32(bits, signed) -> signed, bits
+            | Shape.Int64 signed -> signed, 64
+            | _ -> unsupported m "a checked conversion to this type"
+
+        let low = if signed then System.Int64.MinValue >>> 0 else 0L
+        let low = if signed && bits < 64 then -(1L <<< (bits - 1)) else low
+        let high = System.UInt64.MaxValue >>> (64 - bits + (if signed then 1 else 0))
+
+        let narrow (from: Shape) (checkedValue: WExpr) =
+            ops.Convert(m, target, from, checkedValue)
+
+        match source with
+        | Shape.Int32(_, true)
+        | Shape.Int64 true ->
+            let wide = ops.Convert(m, Shape.Int64 true, source, value)
+            let high = if not signed && bits = 64 then System.Int64.MaxValue else int64 high
+            narrow (Shape.Int64 true) (this.Runtime("checkedRange", [ wide; i64 low; i64 high ]))
+        | Shape.Int32(_, false)
+        | Shape.Int64 false ->
+            let wide = ops.Convert(m, Shape.Int64 false, source, value)
+            narrow (Shape.Int64 false) (this.Runtime("checkedMax", [ wide; i64 (int64 high) ]))
+        | Shape.Float32
+        | Shape.Float64 ->
+            let wide = ops.Convert(m, Shape.Float64, source, value)
+
+            // the next numbers beyond the bounds that a double can hold
+            let above =
+                if signed && bits = 64 then -9223372036854777856.0
+                else float low - 1.0
+
+            let below = if bits = 64 then (if signed then 9223372036854775808.0 else 18446744073709551616.0) else float high + 1.0
+            let number = WExpr.Const << WConst.F64
+            narrow Shape.Float64 (this.Runtime("checkedFloat", [ wide; number above; number below ]))
+        | _ -> unsupported m "a checked conversion from this type"
 
     /// reads the format, takes a value for each hole, and hands the text to `consume`
     member private this.Formatted
@@ -2893,6 +2963,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
             newException Kind.ArgumentOutOfRange (this.AboutParameter(message, parameter))
         | "System.InvalidOperationException", ".ctor", [ message ] -> newException Kind.InvalidOperation message
         | "System.NotSupportedException", ".ctor", [ message ] -> newException Kind.NotSupported message
+        | "System.OverflowException", ".ctor", [] ->
+            newException Kind.Overflow (ir.Literal "Arithmetic operation resulted in an overflow.")
         | "System.Collections.Generic.KeyNotFoundException", ".ctor", [ message ] ->
             newException Kind.KeyNotFound message
         | _ ->

@@ -38,10 +38,15 @@ module Kind =
     [<Literal>]
     let NotSupported = 8
 
+    [<Literal>]
+    let Overflow = 9
+
     /// the .NET exception types the back end knows: the kinds each stands for (itself and what derives from it)
     let types =
         dict [
             "System.ArgumentException", [ Argument; ArgumentNull; ArgumentOutOfRange ]
+            "System.ArithmeticException", [ DivideByZero; Overflow ]
+            "System.OverflowException", [ Overflow ]
             "System.ArgumentNullException", [ ArgumentNull ]
             "System.ArgumentOutOfRangeException", [ ArgumentOutOfRange ]
             "System.InvalidOperationException", [ InvalidOperation ]
