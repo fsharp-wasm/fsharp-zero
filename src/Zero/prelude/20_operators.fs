@@ -5,6 +5,10 @@ namespace FSharp.Zero.Prelude
 module Operators =
     let op_ComposeRight (f: 'a -> 'b) (g: 'b -> 'c) (x: 'a) : 'c = g (f x)
     let op_ComposeLeft (g: 'b -> 'c) (f: 'a -> 'b) (x: 'a) : 'c = g (f x)
+    let op_PipeRight2 (first: 'a, second: 'b) (f: 'a -> 'b -> 'c) : 'c = f first second
+    let op_PipeRight3 (first: 'a, second: 'b, third: 'c) (f: 'a -> 'b -> 'c -> 'd) : 'd = f first second third
+    let op_PipeLeft2 (f: 'a -> 'b -> 'c) (first: 'a, second: 'b) : 'c = f first second
+    let op_PipeLeft3 (f: 'a -> 'b -> 'c -> 'd) (first: 'a, second: 'b, third: 'c) : 'd = f first second third
     let seq (source: Sequence<'a>) = source
     let defaultArg (value: 'a option) (fallback: 'a) = match value with Some x -> x | None -> fallback
     let fst (first: 'a, _: 'b) = first
