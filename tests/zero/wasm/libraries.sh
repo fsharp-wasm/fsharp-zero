@@ -17,25 +17,10 @@ mkdir -p "$out"
 
 "$dotnet" build "$root/src/Zero/fsz.fsproj" -c Release -v q --nologo >"$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
 
-# the Include paths of one kind of item of a project file
-items() { grep -oP "<$1 Include=\"\K[^\"]+" "$2" | sed "s#\\\\#/#g; s#\$(FSHARP_WASM_CORE_DIR)#$core#" || true; }
-
-# the sources of a project, after those of the projects it references; a registry of the WasmGC host is left out
-declare -A visited
+# a registry of the WasmGC host is left out: the suites are run directly
+. "$root/tests/zero/wasm/projects.sh"
 sources=("$core/FSharp.Wasm.Core/Interop.fs")
-
-project() {
-    local path directory item
-    path=$(realpath "$1")
-    [ -n "${visited[$path]:-}" ] && return
-    visited[$path]=1
-    directory=$(dirname "$path")
-
-    for item in $(items ProjectReference "$path"); do project "$(cd "$directory" && realpath "$item")"; done
-    for item in $(items Compile "$path" | grep -v '^WasmTests.fs$'); do sources+=("$(cd "$directory" && realpath "$item")"); done
-}
-
-project "$tests"/*.fsproj
+mapfile -t -O 1 sources < <(FSHARP_WASM_CORE_DIR=$core project_sources "$tests"/*.fsproj | grep -v '/WasmTests\.fs$')
 
 # every suite the test project registers, run directly
 suites=$(grep -oP 'FSharp\.Wasm\.Libs\.\w+\.suites' "$tests/WasmTests.fs" | paste -sd@ | sed 's/@/ @ /g')
