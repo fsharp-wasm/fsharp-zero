@@ -20,7 +20,7 @@ type private Options =
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...\n       fsz dump <file.fs>...\n       fsz run <app.wasm>"
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run <app.wasm>"
     2
 
 let rec private parse (options: Options) (arguments: string list) =

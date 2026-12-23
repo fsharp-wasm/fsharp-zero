@@ -37,6 +37,8 @@ type Function =
         /// what a lifted function reads from its surroundings
         Captures: Val list
         IsLocal: bool
+        /// the type parameters around a lifted function, which it may use
+        Enclosing: Typars
         /// `base`, another name for the first parameter
         Base: Val option
     }
@@ -88,6 +90,19 @@ let rec private strip (e: Expr) =
     | Expr.Link r -> strip r.Value
     | Expr.DebugPoint(_, inner) -> strip inner
     | _ -> e
+
+/// how deep the type arguments of a type nest
+let rec private nesting (g: TcGlobals) (ty: TType) : int =
+    match stripTyEqns g ty with
+    | TType_app(_, parts, _)
+    | TType_tuple(_, parts)
+    | TType_anon(_, parts) -> parts |> List.fold (fun deepest part -> max deepest (1 + nesting g part)) 0
+    | TType_fun(domain, range, _) -> 1 + max (nesting g domain) (nesting g range)
+    | _ -> 0
+
+/// the type parameters in scope
+let private enclosing (env: Env) : Typars =
+    env.Types |> List.map fst |> List.distinctBy _.Stamp
 
 let rec private stripCoerce (e: Expr) =
     match strip e with
@@ -593,6 +608,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         match instances.TryGetValue key with
         | true, name -> name
         | _ ->
+            // `f` that calls `f` of a list of its type has no end of instances: .NET makes them as it runs
+            if types |> List.exists (fun (_, ty) -> nesting g ty > 64) then
+                unsupported fn.Val.Range "polymorphic recursion (%s)" fn.Val.DisplayName
+
             let name = ir.Fresh fn.Val.LogicalName
             instances[key] <- name
             pending.Enqueue(fun () -> this.CompileFunction(name, fn, types))
@@ -637,7 +656,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                  | Some ty -> ty
                  | None -> g.obj_ty_ambivalent))
 
-        let types = if fn.IsLocal then own @ env.Types else own
+        // each parameter once, however often the function calls itself
+        let types =
+            own @ [ for typar in fn.Enclosing -> typar, instType env.Types (mkTyparTy typar) ]
         let name = this.Instance(fn, types)
         let result = instType types (tyOfExpr g fn.Body)
 
@@ -2383,6 +2404,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     Body = inner
                     Captures = this.Captured(env, [ v ], [ value ])
                     IsLocal = true
+                    Enclosing = enclosing env
                     Base = None
                 }
 
@@ -2421,6 +2443,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                         Body = inner
                         Captures = captured
                         IsLocal = true
+                        Enclosing = enclosing env
                         Base = None
                     }
 
@@ -3300,6 +3323,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 Body = body
                 Captures = []
                 IsLocal = false
+                Enclosing = []
                 Base = baseVal
             }
 

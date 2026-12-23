@@ -37,8 +37,12 @@ type Checked =
         Files: (CheckedImplFile * bool) list
     }
 
-/// Checks the prelude and the sources as one program; the errors are the compiler's own
-let check (sources: string list) : Result<Checked, FSharpDiagnostic list> =
+/// Checks the prelude and the sources as one program; the errors are the compiler's own.  An argument that starts
+/// with `--` is an option of the compiler (`--define:X`, `--checknulls+`)
+let check (arguments: string list) : Result<Checked, FSharpDiagnostic list> =
+    let options, sources =
+        arguments |> List.partition (fun a -> a.StartsWith("--", StringComparison.Ordinal))
+
     let prelude =
         Directory.GetFiles(Path.Combine(AppContext.BaseDirectory, "prelude"), "*.fs")
         |> Array.sort
@@ -55,6 +59,7 @@ let check (sources: string list) : Result<Checked, FSharpDiagnostic list> =
             yield "--optimize-"
             yield "--nowarn:988" // a prelude file has no entry point of its own
             for r in references () -> $"-r:{r}"
+            yield! options
             yield! files
         |]
 
