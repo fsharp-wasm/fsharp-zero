@@ -15,6 +15,14 @@ let unsupported (m: range) fmt =
     Printf.ksprintf (fun what -> raise (Unsupported(what, m))) fmt
 
 /// What the values of an F# type are at run time
+/// an F# struct without mutable fields: its address can only be used to read it, so a copy of the value does
+let isImmutableStruct (g: TcGlobals) (ty: TType) =
+    match tryTcrefOfAppTy g ty with
+    | ValueSome tcref ->
+        tcref.Deref.IsStructRecordOrUnionTycon
+        && tcref.Deref.AllFieldsArray |> Array.forall (fun f -> not f.IsMutable)
+    | ValueNone -> false
+
 [<RequireQualifiedAccess; NoEquality; NoComparison>]
 type Shape =
     /// bool, char and the integers up to 32 bits (`bits`, `signed`), unit among them (bits = 0)
@@ -179,6 +187,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | TType_tuple(_, elements) -> Shape.Tuple elements
         | TType_fun(domain, codomain, _) -> Shape.Function(domain, codomain)
         | ty when isArray1DTy g ty -> Shape.Array(destArrayTy g ty)
+        // `this` of a struct's member and the address of a field: the struct itself, which nothing can write
+        | ty when isByrefTy g ty && isImmutableStruct g (destByrefTy g ty) -> this.Shape(destByrefTy g ty)
         // an enum is its number; its names matter only where it is printed
         | ty when isEnumTy g ty -> this.Shape(underlyingTypeOfEnumTy g ty)
         // a delegate is the function it stands for

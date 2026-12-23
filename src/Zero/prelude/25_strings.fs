@@ -42,6 +42,7 @@ module StringModule =
 
 module Chars =
     let IsDigit_c (c: char) = c >= '0' && c <= '9'
+    let IsControl_c (c: char) = c < ' ' || (c >= '\u007f' && c <= '\u009f')
     let IsWhiteSpace_c (c: char) = c = ' ' || (c >= '\t' && c <= '\r') || c = '\u0085' || c = '\u00a0' || c = '\u2028' || c = '\u2029'
 
     let ToUpper_c (c: char) =

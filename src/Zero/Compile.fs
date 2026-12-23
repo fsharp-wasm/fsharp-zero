@@ -94,6 +94,12 @@ let rec private stripCoerce (e: Expr) =
     | Expr.Op(TOp.Coerce, _, [ e ], _) -> stripCoerce e
     | e -> e
 
+let private isFloating (e: WExpr) =
+    match exprWType e with
+    | WType.F32
+    | WType.F64 -> true
+    | _ -> false
+
 /// without the type variables inference left open, which nothing depends on
 let rec private unchoose (e: Expr) =
     match strip e with
@@ -2805,6 +2811,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | TOp.Recd(_, tcref), _ ->
             let ty = layout.RecordType(tcref, types)
             WExpr.StructNew(ty, values (), WType.Ref(ty, true))
+        | TOp.ValFieldGetAddr(rfref, _), _ when this.ReadsStruct(env, whole) ->
+            this.Operation(env, whole, TOp.ValFieldGet rfref, types, arguments, m)
+        | TOp.UnionCaseFieldGetAddr(ucref, i, _), _ when this.ReadsStruct(env, whole) ->
+            this.Operation(env, whole, TOp.UnionCaseFieldGet(ucref, i), types, arguments, m)
         | TOp.ValFieldGet rfref, [ target ] when rfref.TyconRef.Deref.IsFSharpClassTycon ->
             let cast = WType.Ref(layout.ClassType(rfref.TyconRef, types), true)
             let index = layout.ClassField(rfref.TyconRef, types, rfref.FieldName)
@@ -2901,7 +2911,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             | Some exn -> WExpr.Throw exn
             | None -> unsupported m "reraise outside a handler"
         // a method on a value of a type parameter takes the address of a copy: the values here are not changed by it
-        | TOp.LValueOp(LAddrOf _, vref), [] when not vref.IsMutable || vref.LogicalName = "copyOfStruct" -> this.Expr(env, exprForValRef m vref)
+        | TOp.LValueOp(LAddrOf _, vref), [] when
+            not vref.IsMutable || vref.LogicalName = "copyOfStruct" || this.ReadsStruct(env, whole)
+            ->
+            this.Expr(env, exprForValRef m vref)
         | TOp.LValueOp(LSet, vref), [ assigned ] ->
             effect (this.Store(env, vref, value assigned))
         | TOp.ILAsm(instructions, returns), _ -> this.Assembly(env, instructions, arguments, instTypes env.Types returns, m)
@@ -2924,6 +2937,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | _ -> unsupported m "%s" (op.ToString())
 
     /// The inline IL of FSharp.Core, run as the stack machine it is
+    /// the address `e` takes is of an immutable struct
+    member private this.ReadsStruct(env: Env, e: Expr) =
+        let ty = this.TypeOf(env, e)
+        isByrefTy g ty && isImmutableStruct g (destByrefTy g ty)
+
     member private this.Assembly(env: Env, instructions: ILInstr list, arguments: Expr list, returns: TType list, m: range) =
         let inner = notTail env
         let resultType () =
@@ -2953,6 +2971,13 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 | _ -> unsupported m "inline IL"
 
             match instruction, stack with
+            | I_ldelema _, (index, _) :: (array, _) :: rest when
+                (match returns with
+                 | [ address ] -> isByrefTy g address && isImmutableStruct g (destByrefTy g address)
+                 | _ -> false)
+                ->
+                let element = destByrefTy g returns.Head
+                (WExpr.ArrayGet(array, index, layout.WType element), element) :: rest
             | AI_add, _ -> numeric WBinaryOp.Add
             | AI_sub, _ -> numeric WBinaryOp.Sub
             | AI_mul, _ -> numeric WBinaryOp.Mul
@@ -3126,21 +3151,27 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "System.String", "get_Length", [ text ] -> WExpr.ArrayLen text
         | "System.Collections.Generic.KeyValuePair`2", ("get_Key" | "get_Value"), [ pair ] ->
             WExpr.StructGet(pair, (if method.Name = "get_Key" then 0 else 1), layout.WType result)
-        | "System.Math",
+        | ("System.Math" | "System.MathF"),
           ("Sin" | "Cos" | "Tan" | "Asin" | "Acos" | "Atan" | "Atan2" | "Sinh" | "Cosh" | "Tanh" | "Exp" | "Log10" | "Log2" | "Pow"),
           _ -> this.Elementary(m, method.Name, List.zip types values, result)
         | "System.Math", "Log", [ x ] -> this.Runtime("Log", [ x ])
         | "System.Math", "Log", [ x; b ] -> this.Runtime("LogBase", [ x; b ])
-        | "System.Math", "Round", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Nearest, x, WType.F64)
+        | ("System.Math" | "System.MathF"), "Round", [ x ] when isFloating x -> WExpr.Unary(WUnaryOp.Nearest, x, exprWType x)
         | "System.Math", "Round", [ x; digits ] when exprWType x = WType.F64 && exprWType digits = WType.I32 ->
             this.Runtime("RoundDigits", [ x; digits ])
         | "System.Math", "Sign", [ x ] -> this.Sign(m, types[0], x)
-        | "System.Math", ("Abs" | "Min" | "Max"), _ ->
+        | ("System.Math" | "System.MathF"), ("Abs" | "Min" | "Max"), _ ->
             this.Primitive(env, "Operators", method.Name.ToLowerInvariant(), [], types, result, values, m)
-        | "System.Math", "Sqrt", [ x ] -> WExpr.Unary(WUnaryOp.Sqrt, x, WType.F64)
-        | "System.Math", "Floor", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Floor, x, WType.F64)
-        | "System.Math", "Ceiling", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Ceil, x, WType.F64)
-        | "System.Math", "Truncate", [ x ] when exprWType x = WType.F64 -> WExpr.Unary(WUnaryOp.Trunc, x, WType.F64)
+        | ("System.Math" | "System.MathF"), "Sqrt", [ x ] when isFloating x -> WExpr.Unary(WUnaryOp.Sqrt, x, exprWType x)
+        | ("System.Math" | "System.MathF"), "Floor", [ x ] when isFloating x -> WExpr.Unary(WUnaryOp.Floor, x, exprWType x)
+        | ("System.Math" | "System.MathF"), "Ceiling", [ x ] when isFloating x ->
+            WExpr.Unary(WUnaryOp.Ceil, x, exprWType x)
+        | ("System.Math" | "System.MathF"), "Truncate", [ x ] when isFloating x ->
+            WExpr.Unary(WUnaryOp.Trunc, x, exprWType x)
+        | "System.BitConverter", "SingleToInt32Bits", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretF32ToI32, x, WType.I32)
+        | "System.BitConverter", "Int32BitsToSingle", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretI32ToF32, x, WType.F32)
+        | "System.BitConverter", "DoubleToInt64Bits", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretF64ToI64, x, WType.I64)
+        | "System.BitConverter", "Int64BitsToDouble", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretI64ToF64, x, WType.F64)
         | "System.String", "get_Chars", [ text; index ] -> WExpr.ArrayGet(text, index, WType.I32)
         | "System.Array", "get_Length", [ array ] -> WExpr.ArrayLen array
         | "System.Exception", "get_Message", [ exn ] -> WExpr.StructGet(exn, 1, stringType)

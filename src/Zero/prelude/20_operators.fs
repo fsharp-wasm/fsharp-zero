@@ -11,6 +11,7 @@ module Operators =
     let op_PipeLeft3 (f: 'a -> 'b -> 'c -> 'd) (first: 'a, second: 'b, third: 'c) : 'd = f first second third
     let seq (source: Sequence<'a>) = source
     let defaultArg (value: 'a option) (fallback: 'a) = match value with Some x -> x | None -> fallback
+    let defaultValueArg (value: 'a voption) (fallback: 'a) = match value with ValueSome x -> x | ValueNone -> fallback
     let fst (first: 'a, _: 'b) = first
     let snd (_: 'a, second: 'b) = second
     let ignore (_: 'a) = ()
