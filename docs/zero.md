@@ -70,7 +70,7 @@ Gates (2026-12-23, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 43 of 43 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 44 of 44 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 57 files with their test suites and their own test framework | 290 of 290 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
 | `tests/zero/resources.sh` | every resource text of the compiler is the same without resources and reflection (.NET) | 1812 of 1812 |
@@ -81,7 +81,7 @@ Gates (2026-12-23, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 ### Towards compiling itself
 
 `fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`), 2026-12-23: the front end checks them,
-and the back end names 110 kinds of gaps at 135 places.
+and the back end names 96 kinds of gaps at 121 places.
 
 - Most kinds are the platform under the compiler: `System.IO`, `Encoding`, `Path`, diagnostics and metrics, reflection, `DateTime`, `ConditionalWeakTable`, `WeakReference`, `ImmutableArray`.
 - In the language: the address of a field, of an array element or of a module's mutable, `HashIdentity.Reference` (objects have no identity hash), `Map.TryGetValue`, two IL instructions.
