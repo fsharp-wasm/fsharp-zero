@@ -255,7 +255,11 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
     member this.ArrayTypeOf(element: WType) : int =
         getOrAdd $"array:{wTypeKey element}" "array" (fun () -> WTypeDef.Array(element, true))
 
-    member this.ArrayType(element: TType) : int = this.ArrayTypeOf(this.WType element)
+    /// `bool[]` and `byte[]` are packed; `char[]` shares the type of strings and `sbyte[]` needs the sign
+    member this.ArrayType(element: TType) : int =
+        match this.Shape element with
+        | Shape.Int32((1 | 8), false) -> this.ArrayTypeOf WType.I8
+        | _ -> this.ArrayTypeOf(this.WType element)
 
     member _.TupleType(elements: WType list) : int =
         getOrAdd $"tuple:{wTypesKey elements}" "tuple" (fun () ->

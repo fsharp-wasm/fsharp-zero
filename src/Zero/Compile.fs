@@ -2687,7 +2687,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit) as this =
                 | TOp.UInt16s units -> g.uint16_ty, [ for u in units -> i32 (int u) ]
                 | _ -> failwith "unreachable"
 
-            let ty = layout.ArrayTypeOf(layout.WType element)
+            let ty = layout.ArrayType element
             WExpr.ArrayNewFixed(ty, items, WType.Ref(ty, true))
         | TOp.While _, [ Thunk(_, condition); Thunk(_, body) ] ->
             this.Loop((fun () -> value condition), [ value body ])
