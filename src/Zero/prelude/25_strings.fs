@@ -355,6 +355,53 @@ module private Parsed =
         value.Value <- if ok then parsed () else Unchecked.defaultof<'T>
         ok
 
+/// .NET's `NumberStyles`: what a text may carry besides digits.  The parsers here take white space, one leading sign
+/// and, for a number, point, exponent and group separators; a style that asks for more (parentheses, currency, hex) is
+/// refused rather than read differently than .NET would
+module private Styles =
+    let private isWhite (c: char) = c = ' ' || (c >= '\t' && c <= '\r')
+
+    /// whether the text keeps within the style: what the style does not allow is not there
+    let allows (text: string) (style: System.Globalization.NumberStyles) (supported: int) =
+        let style = int style
+
+        if style &&& ~~~supported <> 0 then
+            raise (System.NotSupportedException "fsz does not parse with these NumberStyles.")
+
+        let allowed bit = style &&& bit <> 0
+
+        if isNull text || text.Length = 0 then
+            false
+        else
+            let mutable first = 0
+
+            while first < text.Length - 1 && isWhite text.[first] do
+                first <- first + 1
+
+            let mutable fits =
+                (allowed 1 || not (isWhite text.[0]))
+                && (allowed 2 || not (isWhite text.[text.Length - 1]))
+                && (allowed 4 || (text.[first] <> '+' && text.[first] <> '-'))
+
+            for c in text do
+                if (c = '.' && not (allowed 32))
+                   || (c = ',' && not (allowed 64))
+                   || ((c = 'e' || c = 'E') && not (allowed 128)) then
+                    fits <- false
+
+            fits
+
+    /// whether the text ends like `Infinity` or `NaN`, which no number in digits does
+    let isWord (text: string) =
+        not (isNull text)
+        && (let trimmed = text.Trim()
+            trimmed.Length > 0 && "yYnN".IndexOf(trimmed.[trimmed.Length - 1]) >= 0)
+
+    /// white space and a leading sign
+    let whole = 7
+    /// and the decimal point, group separators and the exponent
+    let number = 7 ||| 32 ||| 64 ||| 128
+
 /// the static methods of the number types
 module Int32s =
     let Parse_s (text: string) = Numbers.parseInt32 text
@@ -362,17 +409,31 @@ module Int32s =
     let TryParse_si (text: string) (value: int ref) =
         Parsed.into value (ParseHelpers.isWhole text false 32) (fun () -> int (ParseHelpers.wholeValue text))
 
+    let TryParse_sxi (text: string) (style: System.Globalization.NumberStyles) (value: int ref) =
+        Parsed.into value (Styles.allows text style Styles.whole && ParseHelpers.isWhole text false 32) (fun () ->
+            int (ParseHelpers.wholeValue text))
+
 module Int64s =
     let Parse_s (text: string) = Numbers.parseInt64 text
 
     let TryParse_sx (text: string) (value: int64 ref) =
         Parsed.into value (ParseHelpers.isWhole text false 64) (fun () -> ParseHelpers.wholeValue text)
 
+    let TryParse_sxx (text: string) (style: System.Globalization.NumberStyles) (value: int64 ref) =
+        Parsed.into value (Styles.allows text style Styles.whole && ParseHelpers.isWhole text false 64) (fun () ->
+            ParseHelpers.wholeValue text)
+
 module Doubles =
     let Parse_s (text: string) = Numbers.parseFloat text
 
     let TryParse_sx (text: string) (value: float ref) =
         Parsed.into value (ParseHelpers.isNumber text) (fun () -> ParseHelpers.numberValue text)
+
+    let TryParse_sxx (text: string) (style: System.Globalization.NumberStyles) (value: float ref) =
+        // .NET knows the words for infinity and not-a-number whatever the style says
+        let allowed = Styles.allows text style Styles.number || Styles.isWord text
+        Parsed.into value (allowed && ParseHelpers.isNumber text) (fun () ->
+            ParseHelpers.numberValue text)
 
     let IsNaN_x (x: float) = x <> x
     let IsInfinity_x (x: float) = x - x <> 0.0 && x = x

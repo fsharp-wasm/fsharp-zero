@@ -149,10 +149,10 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
 
                     host.Call "keyValue" [] [ part 0 key; part 1 item ]
             )
-        | Shape.Record(tcref, ([ key; item ] as args)) when fullName tcref = "FSharp.Zero.Prelude.MapOf`2" ->
+        | Shape.Record(tcref, ([ key; item ] as args)) when fullName tcref = "FSharp.Wasm.Core.MapModule.MapHandle`2" ->
             let pair = mkRefTupledTy g args
             host.Call "bracketed" [ pair ] [ ir.Literal "map ["; this.Each(m, pair); host.Call "mapPairs" [ key; item ] [ value ] ]
-        | Shape.Record(tcref, [ element ]) when fullName tcref = "FSharp.Zero.Prelude.SetOf`1" ->
+        | Shape.Record(tcref, [ element ]) when fullName tcref = "FSharp.Wasm.Core.SetModule.SetHandle`1" ->
             host.Call "bracketed" [ element ] [ ir.Literal "set ["; this.Each(m, element); host.Call "setItems" [ element ] [ value ] ]
         | _ when typeEquiv g ty g.char_ty -> call "character" [ value ]
         | _ when typeEquiv g ty g.bool_ty -> WExpr.If(value, ir.Literal "true", ir.Literal "false", text)

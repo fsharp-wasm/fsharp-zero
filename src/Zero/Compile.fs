@@ -369,14 +369,16 @@ let private indistinct =
         "System.Collections.Concurrent.ConcurrentDictionary`2"
     ]
 
+let private typeMember = System.Text.RegularExpressions.Regex @"^(FSharpMap|FSharpSet)_+(\w+)$"
+
 /// the types of F# and .NET that a type of the library stands for: the library's name, then the other
 let private standsFor =
     [
         for name, own, _ in libraryTypes -> own, name
         yield "Sequence`1", "System.Collections.Generic.IEnumerable`1"
         yield "KeyValue`2", "System.Collections.Generic.KeyValuePair`2"
-        yield "MapOf`2", "Microsoft.FSharp.Collections.FSharpMap`2"
-        yield "SetOf`1", "Microsoft.FSharp.Collections.FSharpSet`1"
+        yield "MapHandle`2", "Microsoft.FSharp.Collections.FSharpMap`2"
+        yield "SetHandle`1", "Microsoft.FSharp.Collections.FSharpSet`1"
         yield "AsyncOf`1", "Microsoft.FSharp.Control.FSharpAsync`1"
         yield "AsyncBuilderOf", "Microsoft.FSharp.Control.FSharpAsyncBuilder"
         yield "CancellationOf", "System.Threading.CancellationToken"
@@ -865,7 +867,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// A function of the runtime library, by name
     member this.Runtime(name: string, types: TType list, arguments: WExpr list) : WExpr =
         let fn =
-            [ "Runtime"; "Float"; "Math"; "Pretty"; "Sequences"; "Numbers"; "Collections"; "SetOperators" ]
+            [ "Runtime"; "Float"; "Math"; "Pretty"; "Sequences"; "Numbers"; "Collections"; "FSharpSet" ]
             |> List.tryPick (fun container ->
                 match library.TryGetValue(struct (container, name)) with
                 | true, fn -> Some fn
@@ -1895,9 +1897,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
             match fullName tcref with
             | "Microsoft.FSharp.Collections.FSharpMap`2"
-            | "FSharp.Zero.Prelude.MapOf`2" -> view (this.PairType args) "mapEntries"
+            | "FSharp.Wasm.Core.MapModule.MapHandle`2" -> view (this.PairType args) "mapEntries"
             | "Microsoft.FSharp.Collections.FSharpSet`1"
-            | "FSharp.Zero.Prelude.SetOf`1" -> view args.Head "setItems"
+            | "FSharp.Wasm.Core.SetModule.SetHandle`1" -> view args.Head "setItems"
             | _ -> None
         | _ -> None
 
@@ -3969,6 +3971,13 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
             if isLibrary then
                 library[struct (container, v.LogicalName)] <- fn
+
+                // `FSharpMap__get_Count` or `FSharpSet_op_Addition` of a module of `fsharp-wasm-core` is that member of
+                // the type, as its front end names it; a module for the type here goes first
+                let memberOf = typeMember.Match v.LogicalName
+
+                if memberOf.Success then
+                    library.TryAdd(struct (memberOf.Groups[1].Value, memberOf.Groups[2].Value), fn) |> ignore
 
                 if groups.IsEmpty && typars.IsEmpty then
                     libraryValues[identity g v] <- fn

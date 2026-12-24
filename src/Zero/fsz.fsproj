@@ -53,6 +53,16 @@
       CopyToOutputDirectory="PreserveNewest"
       Link="prelude/13_parse.fs"
     />
+    <None
+      Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Collections/Map.fs"
+      CopyToOutputDirectory="PreserveNewest"
+      Link="prelude/14_map.fs"
+    />
+    <None
+      Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Collections/Set.fs"
+      CopyToOutputDirectory="PreserveNewest"
+      Link="prelude/14_set.fs"
+    />
   </ItemGroup>
 
   <ItemGroup>

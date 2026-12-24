@@ -53,6 +53,8 @@ let check (arguments: string list) : Result<Checked, FSharpDiagnostic list> =
 
     let arguments =
         [|
+            // for a program and the files it shares with other compilers: this is fsz
+            yield "--define:FSZ"
             yield "--noframework"
             yield "--targetprofile:netcore"
             yield "--target:exe"

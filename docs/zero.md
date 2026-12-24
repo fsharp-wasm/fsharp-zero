@@ -58,8 +58,8 @@ dotnet src/Zero/bin/Release/net10.0/fsz.dll build App.fs -o app.wasm   # also: c
 `fsz build` takes source files in compilation order, not project files. `fsz check` lists everything in them that fsz cannot compile yet, most frequent first. The module is a WASI preview 1 program.
 
 **Compiles:** functions, closures, recursion and tail calls; generics by monomorphisation; records, unions, tuples, anonymous records, enums; classes, inheritance, interfaces, object expressions, `obj` and type tests;
-exceptions, `use`; `List`, `Array`, `Seq`, `Map`, `Set`, `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings;
-number parsing, `System.Math` and `MathF`; `static let` (also in generic types), `byref`, comparers, enumerators by hand, the program's own sequence types, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members; `async`; several files.
+exceptions, `use`; `List`, `Array`, `Seq`, `Map` and `Set` (those of `fsharp-wasm-core`), `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings;
+number parsing (with `NumberStyles` for white space, sign, point, exponent and group separators), `System.Math` and `MathF`; `static let` (also in generic types), `byref`, comparers, enumerators by hand, the program's own sequence types, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members; `async`; several files.
 Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), environment variables, the arguments of `main`, `ConcurrentDictionary`, `ArrayPool`, `CancellationToken.None`, `File` and `Directory` over WASI with .NET's exceptions, `TextWriter` and `TextReader` (console, standard input, strings, files; not yet byte streams), and composite formats (`{0,-6:F2}`, a literal only).
 `fsz run [--dir <directory>]... <app.wasm> [argument]...` gives a program its working directory and what `--dir` names, nothing else; under Node the host script checks this, which is no boundary for untrusted code (Wasmtime is).
 A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<directory>` for the same. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
@@ -67,20 +67,33 @@ A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<di
 **Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; events; the address of a field or an array element; two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
 a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
 
-**Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; a rented array is a new one; `Map`, `Set` and hash codes are our own (order of `Dictionary` enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
+**Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; a rented array is a new one; `Dictionary` and hash codes are our own (order of enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
 
 Gates (2026-12-24, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 49 of 49 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 52 of 52 |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
-| `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 57 files with their test suites and their own test framework | 290 of 290 tests |
+| `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
 | `tests/zero/resources.sh` | every resource text of the compiler is the same without resources and reflection (.NET) | 1812 of 1812 |
 
 `fsz check` on other libraries of ours (2026-12-23): `FSharp.Math`, the scene graph, widgets and charts have no gap. Open: `GlyphAura` (`Span`, `Memory`, `Matrix3x2`, `DateTime`), `FSharp.Wasm.Protocol` and `Ghost`
 (`System.IO`, `Encoding`, `ConcurrentQueue`, cancellation).
+
+### One base library
+
+Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`, not a second set). What a compiled program gets is being moved to `fsharp-wasm-core`, in plain F#, for both compilers; what stays in
+`src/Zero/prelude/` is what is close to the machine (memory, WASI) and what one front end does differently from the other.
+
+- **Shared:** WasmIR, the lowering and the emitter of `fsharp-wasm`; `ParseHelpers`; `Map` and `Set` (core's weight-balanced tree; fsz's own AVL tree is gone). `26_collections.fs` is what is left of it:
+  the comparison for what creates a map or set, and what takes or returns a sequence, since a `seq` is a list for the old compiler. A module's `FSharpMap__…` functions are the type's members, as there.
+- **Core's files are compiled with `FSZ` defined** (fsz defines it for every program): their modules then sit in `FSharp.Wasm.Core`, so that a program keeps the top-level names.
+- **Still twice:** `Dictionary`, `HashSet`, `Queue`, `Stack`; strings, numbers and math (quotations in the old compiler); `List`, `Array`, `Seq` (IR transforms in the old compiler). One at a time, by
+  `fsharp-wasm-core/docs/consolidation.md`; the old compiler moves only where size and speed, measured, do not get worse.
+- **Measured** (2026-12-24, 200 000 keys: add, look up five times, a set of strings, remove half; Wasmtime, the best of five): 10.2 s against 9.5 s with fsz's own tree, 14 053 against 13 686 bytes.
+  The comparison is now a function the tree holds, called through a reference.
 
 ### Towards compiling itself
 
