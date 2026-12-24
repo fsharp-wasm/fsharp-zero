@@ -65,7 +65,7 @@ Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), en
 A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<directory>` for the same. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
 
 **Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; events; the address of a field or an array element; two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
-a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; streams, file times; .NET types beyond those in the base library.
+a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
 
 **Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; a rented array is a new one; `Map`, `Set` and hash codes are our own (order of `Dictionary` enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
 
