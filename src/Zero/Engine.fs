@@ -16,7 +16,7 @@ let private engines =
     [
         {
             Command = "wasmtime"
-            Arguments = [ "run"; "-W"; "gc=y,function-references=y,exceptions=y" ]
+            Arguments = [ "run"; "-W"; "gc=y,function-references=y,exceptions=y"; "-S"; "inherit-env=y" ]
         }
         {
             Command = "node"

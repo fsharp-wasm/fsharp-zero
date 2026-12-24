@@ -295,6 +295,13 @@ module Dictionaries =
 
     let ContainsKey_x (table: Dictionary<'K, 'V>) (key: 'K) = find table key >= 0
 
+    // `ConcurrentDictionary` is this table too: there are no threads.  Its constructors also take a number of them,
+    // and its own order of enumeration is unspecified.
+    let New_ii (_: int) (capacity: int) : Dictionary<'K, 'V> = New_i capacity
+
+    let New_iie (_: int) (capacity: int) (comparer: System.Collections.Generic.IEqualityComparer<'K>) : Dictionary<'K, 'V> =
+        New_ie capacity comparer
+
     let get_Item_x (table: Dictionary<'K, 'V>) (key: 'K) =
         match find table key with
         | -1 -> Wasm.keyNotFound "The given key was not present in the dictionary."
@@ -331,6 +338,46 @@ module Dictionaries =
             table.Freed <- table.Freed + 1
 
         i >= 0
+
+    /// what the factory made is added unless the factory has added the key itself
+    let GetOrAdd_xf (table: Dictionary<'K, 'V>) (key: 'K) (make: 'K -> 'V) =
+        match find table key with
+        | -1 ->
+            let value = make key
+            TryAdd_xx table key value |> ignore
+            get_Item_x table key
+        | i -> table.Slots.[i].Value
+
+    let GetOrAdd_xx (table: Dictionary<'K, 'V>) (key: 'K) (value: 'V) =
+        TryAdd_xx table key value |> ignore
+        get_Item_x table key
+
+    let private addOrUpdate (table: Dictionary<'K, 'V>) (key: 'K) (add: unit -> 'V) (update: 'K -> 'V -> 'V) =
+        let value =
+            match find table key with
+            | -1 -> add ()
+            | i -> update key table.Slots.[i].Value
+
+        set_Item_xx table key value
+        value
+
+    let AddOrUpdate_xff (table: Dictionary<'K, 'V>) (key: 'K) (add: 'K -> 'V) (update: 'K -> 'V -> 'V) =
+        addOrUpdate table key (fun () -> add key) update
+
+    let AddOrUpdate_xxf (table: Dictionary<'K, 'V>) (key: 'K) (value: 'V) (update: 'K -> 'V -> 'V) =
+        addOrUpdate table key (fun () -> value) update
+
+    let TryRemove_xx (table: Dictionary<'K, 'V>) (key: 'K) (removed: 'V ref) =
+        match find table key with
+        | -1 ->
+            removed.Value <- Unchecked.defaultof<'V>
+            false
+        | i ->
+            removed.Value <- table.Slots.[i].Value
+            Remove_x table key |> ignore
+            true
+
+    let get_IsEmpty_ (table: Dictionary<'K, 'V>) = table.Filled = table.Freed
 
     let Clear_ (table: Dictionary<'K, 'V>) =
         table.Buckets <- Array.zeroCreate table.Buckets.Length

@@ -112,19 +112,16 @@ let int64ToString (value: int64) : string =
 
 // ── output ───────────────────────────────────────────────────────────────────
 
-/// Memory: [0] the iovec {pointer, length}, [8] the bytes written, [16..] the text as UTF-8
-let write (fd: int) (text: string) : unit =
-    let missing = 16 + 3 * text.Length - Wasm.memorySize () * 65536
+/// the linear memory holds at least so many bytes
+let reserve (bytes: int) : unit =
+    let missing = bytes - Wasm.memorySize () * 65536
 
     if missing > 0 then
         Wasm.memoryGrow ((missing + 65535) / 65536) |> ignore
 
-    let mutable at = 16
+/// the UTF-8 bytes of a text, one after the other; half a surrogate pair is U+FFFD
+let utf8 (text: string) (put: int -> unit) : unit =
     let mutable i = 0
-
-    let put (b: int) =
-        Wasm.store8 at b
-        at <- at + 1
 
     while i < text.Length do
         let mutable c = int text.[i]
@@ -150,6 +147,15 @@ let write (fd: int) (text: string) : unit =
             put (0x80 ||| ((c >>> 12) &&& 0x3F))
             put (0x80 ||| ((c >>> 6) &&& 0x3F))
             put (0x80 ||| (c &&& 0x3F))
+
+/// Memory: [0] the iovec {pointer, length}, [8] the bytes written, [16..] the text as UTF-8
+let write (fd: int) (text: string) : unit =
+    reserve (16 + 3 * text.Length)
+    let mutable at = 16
+
+    utf8 text (fun b ->
+        Wasm.store8 at b
+        at <- at + 1)
 
     let mutable sent = 16
 

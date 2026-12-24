@@ -26,6 +26,9 @@ home=$(dirname "$(command -v "$dotnet" | xargs readlink -f)")
 pack=$(ls -d "$home"/packs/Microsoft.NETCore.App.Ref/10.*/ref/net10.0 | tail -1)
 printf -- '--noframework\n--targetprofile:netcore\n--target:exe\n--nologo\n-r:%s\n' "$core" "$pack"/*.dll >"$out/fsc.rsp"
 
+# what a case reads from the environment
+export FSZ_CASE_VARIABLE='grün = ✓'
+
 engines=(node)
 command -v wasmtime >/dev/null && engines+=(wasmtime)
 

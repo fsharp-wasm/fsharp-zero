@@ -309,6 +309,9 @@ let private libraryTypes =
         // `dict` and the interfaces code declares its parameters with
         "System.Collections.Generic.IDictionary`2", "Dictionary`2", "Dictionaries"
         "System.Collections.Generic.IReadOnlyDictionary`2", "Dictionary`2", "Dictionaries"
+        "System.Collections.Concurrent.ConcurrentDictionary`2", "Dictionary`2", "Dictionaries"
+        "System.Text.Encoding", "TextEncoding", "Encodings"
+        "System.Buffers.ArrayPool`1", "ArrayPool`1", "ArrayPools"
         "System.Collections.Generic.HashSet`1", "HashSet`1", "HashSets"
         "System.Collections.Generic.Queue`1", "Queue`1", "Queues"
         "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
@@ -328,6 +331,9 @@ let private methodModules =
         yield "System.Double", "Doubles"
         yield "System.Single", "Singles"
         yield "System.Collections.IEnumerator", "Enumerators"
+        yield "System.IO.Path", "Paths"
+        yield "System.Environment", "Environments"
+        yield "System.Threading.CancellationToken", "Cancellations"
         yield "System.Collections.Generic.KeyValuePair`2", "KeyValues"
     ]
 
@@ -420,6 +426,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     let values = Dictionary<string, string>()
     let pending = Queue<unit -> unit>()
     let libraryInits = ResizeArray<WExpr>()
+    /// the module values of the library, by identity
+    let libraryValues = Dictionary<string, Function>()
     let statics = Dictionary<string, string>()
     /// mutable locals that live in a reference cell because their address is passed on
     let boxed = HashSet<Stamp>()
@@ -885,13 +893,20 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
     // ── names ────────────────────────────────────────────────────────────────
 
-    member private _.ValueGlobal(v: Val, ty: WType) =
+    /// The global of a module value.  A program's value is set when it starts, in the order of the files; the
+    /// library's is set before that, if anything reads or writes it
+    member private this.ValueGlobal(v: Val, ty: WType) =
         match values.TryGetValue(identity g v) with
         | true, name -> name
         | _ ->
             let name = ir.Fresh $"g_{v.LogicalName}"
             values[identity g v] <- name
             ir.AddGlobal(name, ty)
+
+            match libraryValues.TryGetValue(identity g v) with
+            | true, fn -> libraryInits.Add(WExpr.GlobalSet(name, this.Expr(this.EmptyEnv, fn.Body)))
+            | _ -> ()
+
             name
 
     /// a static field, one for each instance of its type
@@ -927,16 +942,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 [ WExpr.If(WExpr.GlobalGet(made, WType.I32), WExpr.Nop, make, WType.Void); read ]
         | _ -> read
 
-    /// A module value: a global set when the program starts; the library's when first asked for
     member private this.ModuleValue(fn: Function) : WExpr =
         let ty = layout.WType(tyOfExpr g fn.Body)
-        let isNew = not (values.ContainsKey(identity g fn.Val))
-        let name = this.ValueGlobal(fn.Val, ty)
-
-        if isNew && fn.Val.Range.FileName.Contains "prelude" then
-            libraryInits.Add(WExpr.GlobalSet(name, this.Expr(this.EmptyEnv, fn.Body)))
-
-        WExpr.GlobalGet(name, ty)
+        WExpr.GlobalGet(this.ValueGlobal(fn.Val, ty), ty)
 
     /// A value used or applied: local, module level, or FSharp.Core's
     member this.Reference(env: Env, vref: ValRef, typeArguments: TType list, arguments: Expr list, m: range) : WExpr =
@@ -1967,6 +1975,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "Wasm", "store8", [ address; value ] -> effect (WExpr.MemStore(WMemKind.Byte, 0, address, value))
         | "Wasm", "store32", [ address; value ] -> effect (WExpr.MemStore(WMemKind.I32, 0, address, value))
         | "Wasm", "load32", [ address ] -> WExpr.MemLoad(WMemKind.I32, 0, address)
+        | "Wasm", "load8", [ address ] -> WExpr.MemLoad(WMemKind.Byte, 0, address)
+        | "Wasm", "environSizesGet", _ -> WExpr.Call("environ_sizes_get", values, WType.I32)
+        | "Wasm", "environGet", _ -> WExpr.Call("environ_get", values, WType.I32)
+        // a mark for the debugger in code that may become a state machine
+        | "StateMachineHelpers", "__debugPoint", _ -> WExpr.Nop
         | "Wasm", "memorySize", _ -> WExpr.MemorySize
         | "Wasm", "memoryGrow", [ pages ] -> WExpr.MemoryGrow pages
         | "Wasm", "fdWrite", _ -> WExpr.Call("fd_write", values, WType.I32)
@@ -3295,6 +3308,14 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 ->
                 let element = destByrefTy g returns.Head
                 (WExpr.ArrayGet(array, index, layout.WType element), element) :: rest
+            | I_ldsfld(_, field), _ when field.DeclaringTypeRef.FullName = "System.IO.Path" ->
+                let value =
+                    match field.Name with
+                    | "PathSeparator" -> ':'
+                    | _ -> '/' // the directory separators, and the one after a volume
+
+                (i32 (int value), returns.Head) :: stack
+            | AI_nop, _ -> stack
             | AI_add, _ -> numeric WBinaryOp.Add
             | AI_sub, _ -> numeric WBinaryOp.Sub
             | AI_mul, _ -> numeric WBinaryOp.Mul
@@ -3450,7 +3471,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
           "ToString",
           [ value ] when method.ArgTypes.IsEmpty -> printer.Text(m, types.Head, value)
         // `n.ToString "D5"`: what the hole `{n:D5}` of an interpolated string writes
-        | ("System.Int32" | "System.Int64" | "System.UInt32" | "System.UInt64" | "System.Double" | "System.Single"),
+        | ("System.SByte" | "System.Byte" | "System.Int16" | "System.UInt16" | "System.Int32" | "System.Int64" | "System.UInt32" | "System.UInt64" | "System.Double" | "System.Single"),
           "ToString",
           [ value; _ ] when (literalString arguments.Tail.Head).IsSome ->
             let hole: Format.Hole =
@@ -3713,6 +3734,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
             if isLibrary then
                 library[struct (container, v.LogicalName)] <- fn
+
+                if groups.IsEmpty && typars.IsEmpty then
+                    libraryValues[identity g v] <- fn
             elif ValHasWellKnownAttribute g WellKnownValAttributes.EntryPointAttribute v then
                 entryPoint <- Some fn
             elif groups.IsEmpty && typars.IsEmpty then
@@ -3941,6 +3965,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 [
                     import "fd_write" [ WType.I32; WType.I32; WType.I32; WType.I32 ] WType.I32
                     import "proc_exit" [ WType.I32 ] WType.Void
+                    import "environ_sizes_get" [ WType.I32; WType.I32 ] WType.I32
+                    import "environ_get" [ WType.I32; WType.I32 ] WType.I32
                     import "poll_oneoff" [ WType.I32; WType.I32; WType.I32; WType.I32 ] WType.I32
                 ]
             Functions = ir.Functions

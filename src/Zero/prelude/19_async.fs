@@ -11,6 +11,13 @@ type AsyncBuilderOf = { Name: string }
 /// there is one thread, so there is nothing to cancel from yet
 type CancellationOf = { Source: int }
 
+/// there is no `CancellationTokenSource`, so no token is ever cancelled
+module Cancellations =
+    let get_None_ () : CancellationOf = { Source = 0 }
+    let get_IsCancellationRequested_ (_: CancellationOf) = false
+    let get_CanBeCanceled_ (_: CancellationOf) = false
+    let ThrowIfCancellationRequested_ (_: CancellationOf) = ()
+
 module AsyncRuntime =
     type Timer = { Due: int64; Wake: unit -> unit }
 
@@ -109,6 +116,10 @@ module FSharpAsyncBuilder =
 module FSharpAsync =
     let Sleep (milliseconds: int) : AsyncOf<unit> =
         { Run = fun ok _ -> AsyncRuntime.after milliseconds (fun () -> ok ()) }
+
+    // static properties: values here, as F# reads them without an argument
+    let get_DefaultCancellationToken: CancellationOf = Cancellations.get_None_ ()
+    let get_CancellationToken: AsyncOf<CancellationOf> = AsyncRuntime.succeed get_DefaultCancellationToken
 
     let RunSynchronously (computation: AsyncOf<'T>, _: int option, _: CancellationOf option) : 'T =
         let mutable outcome: Result<'T, exn> option = None
