@@ -33,5 +33,11 @@ let main argv =
     attempt "mkdir" (fun () ->
         (Directory.CreateDirectory(outside + "/made")).FullName)
 
+    // between two opened directories the two paths are relative to different ones
+    attempt "move" (fun () ->
+        File.WriteAllText("moving.txt", "moved")
+        File.Move("moving.txt", outside + "/moved.txt")
+        File.ReadAllText(outside + "/moved.txt"))
+
     attempt "list" (fun () -> string (Directory.GetFiles outside).Length)
     0

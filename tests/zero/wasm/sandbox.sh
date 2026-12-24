@@ -26,6 +26,7 @@ dangling: denied
 exists: False
 write: denied
 mkdir: denied
+move: denied
 list: denied'
 
 # with the directory named, all of it is reachable; the link still leads through the working directory
@@ -37,7 +38,8 @@ dangling: denied
 exists: True
 write: written
 mkdir: $out/outside/made
-list: 2"
+move: moved
+list: 3"
 
 engines=(node)
 command -v wasmtime >/dev/null && engines+=(wasmtime)
@@ -46,7 +48,7 @@ failed=0
 check() {
     local engine=$1 name=$2 expected=$3
     shift 3
-    rm -rf -- "${out:?}/outside/written.txt" "${out:?}/outside/made"
+    rm -rf -- "${out:?}/outside/written.txt" "${out:?}/outside/made" "${out:?}/outside/moved.txt"
     actual=$(cd "$out/work" && FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$@" "$out/escape.wasm" "$out/outside" 2>&1)
 
     if [ $# -eq 0 ] && [ "$(ls "$out/outside")" != secret.txt ]; then
