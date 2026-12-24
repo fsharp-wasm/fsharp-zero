@@ -312,6 +312,7 @@ let private libraryTypes =
         "System.Collections.Concurrent.ConcurrentDictionary`2", "Dictionary`2", "Dictionaries"
         "System.Text.Encoding", "TextEncoding", "Encodings"
         "System.Buffers.ArrayPool`1", "ArrayPool`1", "ArrayPools"
+        "System.IO.DirectoryInfo", "DirectoryInfo", "DirectoryInfos"
         "System.Collections.Generic.HashSet`1", "HashSet`1", "HashSets"
         "System.Collections.Generic.Queue`1", "Queue`1", "Queues"
         "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
@@ -332,6 +333,8 @@ let private methodModules =
         yield "System.Single", "Singles"
         yield "System.Collections.IEnumerator", "Enumerators"
         yield "System.IO.Path", "Paths"
+        yield "System.IO.File", "Files"
+        yield "System.IO.Directory", "Directories"
         yield "System.Environment", "Environments"
         yield "System.Threading.CancellationToken", "Cancellations"
         yield "System.Collections.Generic.KeyValuePair`2", "KeyValues"
@@ -348,6 +351,31 @@ let private standsFor =
         yield "AsyncOf`1", "Microsoft.FSharp.Control.FSharpAsync`1"
         yield "AsyncBuilderOf", "Microsoft.FSharp.Control.FSharpAsyncBuilder"
         yield "CancellationOf", "System.Threading.CancellationToken"
+    ]
+
+/// The calls of WASI preview1 the library makes: its instruction, the import's name and parameters.  Each returns an
+/// error number; `proc_exit`, which returns nothing, is apart.
+let private hostCalls =
+    let i32, i64 = WType.I32, WType.I64
+
+    dict [
+        "fdWrite", ("fd_write", [ i32; i32; i32; i32 ])
+        "fdRead", ("fd_read", [ i32; i32; i32; i32 ])
+        "fdClose", ("fd_close", [ i32 ])
+        "fdReaddir", ("fd_readdir", [ i32; i32; i32; i64; i32 ])
+        "fdPrestatGet", ("fd_prestat_get", [ i32; i32 ])
+        "fdPrestatDirName", ("fd_prestat_dir_name", [ i32; i32; i32 ])
+        "pathOpen", ("path_open", [ i32; i32; i32; i32; i32; i64; i64; i32; i32 ])
+        "pathFilestatGet", ("path_filestat_get", [ i32; i32; i32; i32; i32 ])
+        "pathCreateDirectory", ("path_create_directory", [ i32; i32; i32 ])
+        "pathRemoveDirectory", ("path_remove_directory", [ i32; i32; i32 ])
+        "pathUnlinkFile", ("path_unlink_file", [ i32; i32; i32 ])
+        "pathRename", ("path_rename", [ i32; i32; i32; i32; i32; i32 ])
+        "pollOneoff", ("poll_oneoff", [ i32; i32; i32; i32 ])
+        "environSizesGet", ("environ_sizes_get", [ i32; i32 ])
+        "environGet", ("environ_get", [ i32; i32 ])
+        "argsSizesGet", ("args_sizes_get", [ i32; i32 ])
+        "argsGet", ("args_get", [ i32; i32 ])
     ]
 
 /// With `survey`, what cannot be compiled is reported and compilation goes on; the module is then not usable.
@@ -426,6 +454,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     let values = Dictionary<string, string>()
     let pending = Queue<unit -> unit>()
     let libraryInits = ResizeArray<WExpr>()
+    let calledHost = HashSet<string>()
     /// the module values of the library, by identity
     let libraryValues = Dictionary<string, Function>()
     let statics = Dictionary<string, string>()
@@ -2036,15 +2065,14 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "Wasm", "store32", [ address; value ] -> effect (WExpr.MemStore(WMemKind.I32, 0, address, value))
         | "Wasm", "load32", [ address ] -> WExpr.MemLoad(WMemKind.I32, 0, address)
         | "Wasm", "load8", [ address ] -> WExpr.MemLoad(WMemKind.Byte, 0, address)
-        | "Wasm", "environSizesGet", _ -> WExpr.Call("environ_sizes_get", values, WType.I32)
-        | "Wasm", "environGet", _ -> WExpr.Call("environ_get", values, WType.I32)
         // a mark for the debugger in code that may become a state machine
         | "StateMachineHelpers", "__debugPoint", _ -> WExpr.Nop
         | "Wasm", "memorySize", _ -> WExpr.MemorySize
         | "Wasm", "memoryGrow", [ pages ] -> WExpr.MemoryGrow pages
-        | "Wasm", "fdWrite", _ -> WExpr.Call("fd_write", values, WType.I32)
         | "Wasm", "procExit", _ -> effect (WExpr.Call("proc_exit", values, WType.Void))
-        | "Wasm", "pollOneoff", _ -> WExpr.Call("poll_oneoff", values, WType.I32)
+        | "Wasm", call, _ when hostCalls.ContainsKey call ->
+            calledHost.Add call |> ignore
+            WExpr.Call(fst hostCalls[call], values, WType.I32)
         // the IR has no `unreachable`: a cast of null to a non-null type traps the same way
         | "Wasm", "abort", _ ->
             let never = layout.ExceptionType
@@ -3956,9 +3984,12 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             | Start.Program, None -> []
             | Start.Program, Some fn ->
                 let callee = this.CalleeOf(this.EmptyEnv, fn, [])
-                let strings = layout.ArrayTypeOf stringType
-                let argv = WExpr.ArrayNewFixed(strings, [], WType.Ref(strings, true))
-                [ this.Attempt((fun () -> WExpr.Assign("exitCode", callee.Invoke false [ argv ])), WExpr.Nop) ]
+
+                let invoke () =
+                    let argv = this.Library("Environments", "arguments", [], [ unitValue ])
+                    WExpr.Assign("exitCode", callee.Invoke false [ argv ])
+
+                [ this.Attempt(invoke, WExpr.Nop) ]
 
         let handler =
             let exnType = WType.Ref(layout.ExceptionType, true)
@@ -4023,11 +4054,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             Types = layout.Types
             Imports =
                 [
-                    import "fd_write" [ WType.I32; WType.I32; WType.I32; WType.I32 ] WType.I32
                     import "proc_exit" [ WType.I32 ] WType.Void
-                    import "environ_sizes_get" [ WType.I32; WType.I32 ] WType.I32
-                    import "environ_get" [ WType.I32; WType.I32 ] WType.I32
-                    import "poll_oneoff" [ WType.I32; WType.I32; WType.I32; WType.I32 ] WType.I32
+                    for KeyValue(call, (name, parameters)) in hostCalls do
+                        if calledHost.Contains call then
+                            import name parameters WType.I32
                 ]
             Functions = ir.Functions
             Globals = carrier :: ir.Globals

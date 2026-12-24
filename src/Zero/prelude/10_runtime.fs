@@ -148,7 +148,37 @@ let utf8 (text: string) (put: int -> unit) : unit =
             put (0x80 ||| ((c >>> 6) &&& 0x3F))
             put (0x80 ||| (c &&& 0x3F))
 
-/// Memory: [0] the iovec {pointer, length}, [8] the bytes written, [16..] the text as UTF-8
+let toMemory (at: int) (bytes: byte[]) : unit =
+    reserve (at + bytes.Length)
+
+    for i in 0 .. bytes.Length - 1 do
+        Wasm.store8 (at + i) (int bytes.[i])
+
+let fromMemory (at: int) (count: int) : byte[] =
+    let bytes = Array.zeroCreate<byte> count
+
+    for i in 0 .. count - 1 do
+        bytes.[i] <- byte (Wasm.load8 (at + i))
+
+    bytes
+
+/// Writes the memory from `start` up to `finish` to a file; the error number, or 0.
+/// Memory: [0] the iovec {pointer, length}, [8] the bytes written
+let send (fd: int) (start: int) (finish: int) : int =
+    let mutable sent = start
+    let mutable errno = 0
+
+    while errno = 0 && sent < finish do
+        Wasm.store32 0 sent
+        Wasm.store32 4 (finish - sent)
+        errno <- Wasm.fdWrite fd 0 1 8
+
+        if errno = 0 then
+            sent <- sent + Wasm.load32 8
+
+    errno
+
+/// the text goes to [16..] as UTF-8
 let write (fd: int) (text: string) : unit =
     reserve (16 + 3 * text.Length)
     let mutable at = 16
@@ -157,14 +187,7 @@ let write (fd: int) (text: string) : unit =
         Wasm.store8 at b
         at <- at + 1)
 
-    let mutable sent = 16
-
-    while sent < at do
-        Wasm.store32 0 sent
-        Wasm.store32 4 (at - sent)
-
-        if Wasm.fdWrite fd 0 1 8 <> 0 then sent <- at
-        else sent <- sent + Wasm.load32 8
+    send fd 16 at |> ignore
 
 let writeLine (fd: int) (text: string) : unit = write fd (concat text "\n")
 
@@ -286,6 +309,10 @@ let private exceptionName (kind: int) =
     | 11 -> "System.IndexOutOfRangeException"
     | 12 -> "System.ObjectDisposedException"
     | 13 -> "System.OperationCanceledException"
+    | 14 -> "System.IO.IOException"
+    | 15 -> "System.IO.FileNotFoundException"
+    | 16 -> "System.IO.DirectoryNotFoundException"
+    | 17 -> "System.UnauthorizedAccessException"
     | _ -> "System.Exception"
 
 /// what .NET prints for an exception nobody caught, and its exit code on Unix

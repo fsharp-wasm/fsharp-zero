@@ -14,6 +14,7 @@ core=$root/artifacts/bin/fsc/Release/net10.0/FSharp.Core.dll
 fsz=$root/src/Zero/bin/Release/net10.0/fsz.dll
 out=${OUT:-$(mktemp -d)}
 mkdir -p "$out"
+out=$(cd "$out" && pwd)
 
 "$dotnet" build "$root/src/Zero/fsz.fsproj" -c Release -v q --nologo >"$out/build.log" 2>&1 || { cat "$out/build.log"; exit 1; }
 
@@ -28,6 +29,11 @@ printf -- '--noframework\n--targetprofile:netcore\n--target:exe\n--nologo\n-r:%s
 
 # what a case reads from the environment
 export FSZ_CASE_VARIABLE='grün = ✓'
+# and what its `main` is given
+arguments=(one 'two words' 'ü')
+
+# every run of a case starts in the same directory, empty
+fresh() { rm -rf "$out/$1.work" && mkdir "$out/$1.work" && cd "$out/$1.work"; }
 
 engines=(node)
 command -v wasmtime >/dev/null && engines+=(wasmtime)
@@ -62,10 +68,10 @@ $(head -3 "$out/$name.fsz")"
     else
         echo "$config" >"$out/$name.runtimeconfig.json"
         # in a subshell, so that the shell does not report an abort of its own
-        ("$dotnet" "$out/$name.dll" >"$out/$name.net"; exit $?) 2>/dev/null
+        (fresh "$name" && "$dotnet" "$out/$name.dll" "${arguments[@]}" >"$out/$name.net"; exit $?) 2>/dev/null
         expected=$?
         for engine in "${engines[@]}"; do
-            FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" >"$out/$name.$engine" 2>"$out/$name.$engine.err"
+            (fresh "$name" && FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" "${arguments[@]}" >"$out/$name.$engine" 2>"$out/$name.$engine.err")
             actual=$?
             if [ $actual -ne $expected ] || ! cmp -s "$out/$name.net" "$out/$name.$engine"; then
                 problem="$engine: exit $actual (.NET $expected)

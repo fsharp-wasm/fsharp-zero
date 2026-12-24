@@ -119,18 +119,22 @@ module Environments =
     /// read from the host when first asked for, and changed by the program after that
     let mutable private variables: Map<string, string> option = None
 
-    let private fromHost () : Map<string, string> =
+    /// the NUL-terminated strings the host hands over: the environment, or the arguments
+    let private fromHost (sizes: int -> int -> int) (get: int -> int -> int) : string[] =
         Runtime.reserve 8
-        Wasm.environSizesGet 0 4 |> ignore
+        sizes 0 4 |> ignore
         let count = Wasm.load32 0
         let size = Wasm.load32 4
         // the host wants a pointer to each entry; the entries themselves are read from one block
         let block = 8 + 4 * count
         Runtime.reserve (block + size)
-        Wasm.environGet 8 block |> ignore
-        let bytes = Array.init size (fun i -> byte (Wasm.load8 (block + i)))
+        get 8 block |> ignore
+        let text = Encodings.GetString_x Utf8 (Runtime.fromMemory block size)
+        // every entry ends with a NUL, so the last part is empty
+        Array.sub (text.Split('\000')) 0 count
 
-        (Encodings.GetString_x Utf8 bytes).Split('\000')
+    let private hostEnvironment () : Map<string, string> =
+        fromHost (fun count size -> Wasm.environSizesGet count size) (fun at block -> Wasm.environGet at block)
         |> Array.fold
             (fun map entry ->
                 match entry.IndexOf '=' with
@@ -138,11 +142,20 @@ module Environments =
                 | _ -> map)
             Map.empty
 
+    /// the name of the program and its arguments
+    let GetCommandLineArgs_ () : string[] =
+        fromHost (fun count size -> Wasm.argsSizesGet count size) (fun at block -> Wasm.argsGet at block)
+
+    /// what `main` is given: the arguments without the program's name
+    let arguments () : string[] =
+        let all = GetCommandLineArgs_ ()
+        if all.Length = 0 then all else Array.sub all 1 (all.Length - 1)
+
     let private all () =
         match variables with
         | Some known -> known
         | None ->
-            let read = fromHost ()
+            let read = hostEnvironment ()
             variables <- Some read
             read
 
@@ -161,6 +174,12 @@ module Environments =
             nullArg "variable"
         else
             variables <- Some(if isNull value then Map.remove name (all ()) else Map.add name value (all ()))
+
+    /// WASI has no current directory; `PWD` says where the program was started
+    let get_CurrentDirectory_ () : string =
+        match tryVariable "PWD" with
+        | Some directory when directory.Length > 0 && directory.[0] = '/' -> directory
+        | _ -> "/"
 
     let get_NewLine_ () = "\n"
     /// there are no threads
@@ -264,18 +283,12 @@ module Paths =
             elif extension.Length > 0 && extension.[0] = '.' then stem + extension
             else stem + "." + extension
 
-    /// WASI has no current directory; `PWD` says where the program was started
-    let private currentDirectory () =
-        match Environments.tryVariable "PWD" with
-        | Some directory when IsPathRooted_s directory -> directory
-        | _ -> "/"
-
     /// `.` and `..` are resolved as text; a separator at the end stays
     let GetFullPath_s (path: string) : string =
         if required "path" path = "" then
             invalidArg "path" "The value cannot be an empty string."
         else
-            let whole = if IsPathRooted_s path then path else join (currentDirectory ()) path
+            let whole = if IsPathRooted_s path then path else join (Environments.get_CurrentDirectory_ ()) path
 
             let segments =
                 whole.Split('/')

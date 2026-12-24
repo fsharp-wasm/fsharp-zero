@@ -20,7 +20,7 @@ type private Options =
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run <app.wasm>"
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run [--dir <directory>]... <app.wasm> [argument]..."
     2
 
 let rec private parse (options: Options) (arguments: string list) =
@@ -130,8 +130,15 @@ let private build (options: Options) =
             eprintfn "%s(%d,%d): fsz does not compile yet: %s" range.FileName range.StartLine (range.StartColumn + 1) what
             1
 
-let private run (wasm: string) =
-    match Engine.run wasm with
+/// `run [--dir <directory>]... <module> [argument]...`: the program sees the working directory and what `--dir` names
+let rec private run (directories: string list) (rest: string list) =
+    match rest with
+    | "--dir" :: directory :: more -> run (Path.GetFullPath directory :: directories) more
+    | wasm :: arguments -> execute (Environment.CurrentDirectory :: List.rev directories) wasm arguments
+    | [] -> usage ()
+
+and private execute directories wasm arguments =
+    match Engine.runIn directories wasm arguments with
     | Ok exitCode -> exitCode
     | Error reason ->
         eprintfn "fsz: %s" reason
@@ -199,5 +206,5 @@ let main argv =
         | None -> usage ()
     | "check" :: (_ :: _ as sources) -> check sources
     | "dump" :: (_ :: _ as sources) -> dump sources
-    | [ "run"; wasm ] -> run wasm
+    | "run" :: rest -> run [] rest
     | _ -> usage ()

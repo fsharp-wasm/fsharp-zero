@@ -9,23 +9,31 @@ open System.IO
 type private Engine =
     {
         Command: string
-        Arguments: string list
+        /// the arguments that run a module which may see these directories, each under its own path
+        Start: string list -> string -> string list -> string list
     }
 
 let private engines =
     [
         {
             Command = "wasmtime"
-            Arguments = [ "run"; "-W"; "gc=y,function-references=y,exceptions=y"; "-S"; "inherit-env=y" ]
+            Start =
+                fun directories wasm arguments ->
+                    [ "run"; "-W"; "gc=y,function-references=y,exceptions=y"; "-S"; "inherit-env=y" ]
+                    @ (directories |> List.collect (fun d -> [ "--dir"; $"{d}::{d}" ]))
+                    @ wasm :: arguments
         }
         {
             Command = "node"
-            Arguments =
-                [
-                    "--no-warnings"
-                    "--experimental-wasm-exnref"
-                    Path.Combine(AppContext.BaseDirectory, "wasi.mjs")
-                ]
+            Start =
+                fun directories wasm arguments ->
+                    [
+                        "--no-warnings"
+                        "--experimental-wasm-exnref"
+                        Path.Combine(AppContext.BaseDirectory, "wasi.mjs")
+                    ]
+                    @ (directories |> List.collect (fun d -> [ "--dir"; d ]))
+                    @ wasm :: arguments
         }
     ]
 
@@ -35,7 +43,12 @@ let private onPath (command: string) =
     directories |> Array.exists (fun d -> File.Exists(Path.Combine(d, command)) || File.Exists(Path.Combine(d, command + ".exe")))
 
 /// the exit code of the program, or why nothing could run it.  With `output`, each line of standard output goes there
-let private start (wasm: string) (output: (string -> unit) option) : Result<int, string> =
+let private start
+    (directories: string list)
+    (wasm: string)
+    (arguments: string list)
+    (output: (string -> unit) option)
+    : Result<int, string> =
     let wanted = Environment.GetEnvironmentVariable "FSZ_ENGINE" |> Option.ofObj
 
     let chosen =
@@ -51,7 +64,7 @@ let private start (wasm: string) (output: (string -> unit) option) : Result<int,
         let start =
             ProcessStartInfo(engine.Command, UseShellExecute = false, RedirectStandardOutput = output.IsSome)
 
-        for argument in engine.Arguments @ [ wasm ] do
+        for argument in engine.Start directories wasm arguments do
             start.ArgumentList.Add argument
 
         use started = Process.Start start |> nonNull
@@ -68,6 +81,11 @@ let private start (wasm: string) (output: (string -> unit) option) : Result<int,
         started.WaitForExit()
         Ok started.ExitCode
 
-let run (wasm: string) : Result<int, string> = start wasm None
+/// runs a program as a process of its own, which sees the given directories and no other file
+let runIn (directories: string list) (wasm: string) (arguments: string list) : Result<int, string> =
+    start directories wasm arguments None
 
-let runReading (line: string -> unit) (wasm: string) : Result<int, string> = start wasm (Some line)
+/// runs what the build runs: no files, no arguments
+let run (wasm: string) : Result<int, string> = start [] wasm [] None
+
+let runReading (line: string -> unit) (wasm: string) : Result<int, string> = start [] wasm [] (Some line)

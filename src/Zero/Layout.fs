@@ -105,6 +105,18 @@ module Kind =
     [<Literal>]
     let Cancelled = 13
 
+    [<Literal>]
+    let IO = 14
+
+    [<Literal>]
+    let FileNotFound = 15
+
+    [<Literal>]
+    let DirectoryNotFound = 16
+
+    [<Literal>]
+    let UnauthorizedAccess = 17
+
     /// the .NET exceptions that are made of a message alone, and what each says when it is given none
     let constructed =
         dict [
@@ -121,6 +133,12 @@ module Kind =
             "System.OverflowException", (Overflow, "Arithmetic operation resulted in an overflow.")
             "System.IndexOutOfRangeException", (IndexOutOfRange, "Index was outside the bounds of the array.")
             "System.OperationCanceledException", (Cancelled, "The operation was canceled.")
+            "System.IO.IOException", (IO, "I/O error occurred.")
+            "System.IO.FileNotFoundException", (FileNotFound, "Unable to find the specified file.")
+            "System.IO.DirectoryNotFoundException",
+            (DirectoryNotFound, "Attempted to access a path that is not on the disk.")
+            "System.UnauthorizedAccessException",
+            (UnauthorizedAccess, "Attempted to perform an unauthorized operation.")
         ]
 
     /// the .NET exception types the back end knows: the kinds each stands for (itself and what derives from it)
@@ -135,6 +153,10 @@ module Kind =
             "System.ObjectDisposedException", [ ObjectDisposed ]
             "System.IndexOutOfRangeException", [ IndexOutOfRange ]
             "System.OperationCanceledException", [ Cancelled ]
+            "System.IO.IOException", [ IO; FileNotFound; DirectoryNotFound ]
+            "System.IO.FileNotFoundException", [ FileNotFound ]
+            "System.IO.DirectoryNotFoundException", [ DirectoryNotFound ]
+            "System.UnauthorizedAccessException", [ UnauthorizedAccess ]
             "System.Collections.Generic.KeyNotFoundException", [ KeyNotFound ]
             "System.DivideByZeroException", [ DivideByZero ]
             "System.InvalidCastException", [ InvalidCast ]

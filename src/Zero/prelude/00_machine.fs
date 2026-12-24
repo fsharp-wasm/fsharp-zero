@@ -13,6 +13,32 @@ let fdWrite (fd: int) (iovs: int) (count: int) (written: int) : int = instructio
 let procExit (code: int) : unit = instruction ()
 let environSizesGet (count: int) (size: int) : int = instruction ()
 let environGet (pointers: int) (block: int) : int = instruction ()
+let argsSizesGet (count: int) (size: int) : int = instruction ()
+let argsGet (pointers: int) (block: int) : int = instruction ()
+let fdRead (fd: int) (iovs: int) (count: int) (read: int) : int = instruction ()
+let fdClose (fd: int) : int = instruction ()
+let fdReaddir (fd: int) (buffer: int) (length: int) (cookie: int64) (used: int) : int = instruction ()
+let fdPrestatGet (fd: int) (result: int) : int = instruction ()
+let fdPrestatDirName (fd: int) (name: int) (length: int) : int = instruction ()
+
+let pathOpen
+    (fd: int)
+    (lookup: int)
+    (path: int)
+    (length: int)
+    (openFlags: int)
+    (rights: int64)
+    (inherited: int64)
+    (fdFlags: int)
+    (opened: int)
+    : int =
+    instruction ()
+
+let pathFilestatGet (fd: int) (lookup: int) (path: int) (length: int) (result: int) : int = instruction ()
+let pathCreateDirectory (fd: int) (path: int) (length: int) : int = instruction ()
+let pathRemoveDirectory (fd: int) (path: int) (length: int) : int = instruction ()
+let pathUnlinkFile (fd: int) (path: int) (length: int) : int = instruction ()
+let pathRename (fd: int) (path: int) (length: int) (toFd: int) (toPath: int) (toLength: int) : int = instruction ()
 let pollOneoff (subscriptions: int) (events: int) (count: int) (written: int) : int = instruction ()
 /// a trap: the host reports the program as aborted
 let abort () : unit = instruction ()
