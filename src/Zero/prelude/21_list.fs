@@ -179,7 +179,7 @@ let collect (f: 'a -> 'b list) (list: 'a list) =
 
     result.Close []
 
-let concat (lists: 'a list list) = collect id lists
+let concat (lists: Sequence<'a list>) = collect id (Sequences.toList lists)
 
 let init (count: int) (f: int -> 'a) =
     if count < 0 then invalidArg "count" "The input must be non-negative."

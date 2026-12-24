@@ -1892,17 +1892,77 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
         this.Library("Sequences", "ofOwn", [ actual; element ], [ start; value ])
 
-    /// F# passes a list, an array or a string where a sequence is expected, often without saying so in the tree
+    /// what a value of this type yields as a sequence, if it is one or can stand for one
+    member private this.ElementOf(ty: TType) : TType option =
+        if this.IsSequence ty then
+            argsOfAppTy g (stripTyEqns g ty) |> List.tryHead
+        elif isListTy g ty then
+            Some(destListTy g ty)
+        elif isArray1DTy g ty then
+            Some(destArrayTy g ty)
+        elif isStringTy g ty then
+            Some g.char_ty
+        else
+            match this.Entries ty with
+            | Some(items, _) -> Some(destListTy g items)
+            | None -> this.EnumeratedBy ty |> Option.map snd
+
+    /// whether a value of type `actual` must be rebuilt to serve as `formal`: somewhere in it a sequence is expected
+    /// where there is a collection
+    member private this.Rebuilds(actual: TType, formal: TType) : bool =
+        if this.IsSequence formal then
+            match this.ElementOf actual, this.ElementOf formal with
+            | Some has, Some wants -> not (this.IsSequence actual) || this.Rebuilds(has, wants)
+            | _ -> false
+        else
+            isFunTy g actual && isFunTy g formal && this.Rebuilds(rangeOfFunTy g actual, rangeOfFunTy g formal)
+
+    /// F# passes a list, an array or a string where a sequence is expected, often without saying so in the tree: as
+    /// the value itself, as the elements of a sequence, or as what a function returns
     member private this.Adapt(value: WExpr, actual: TType, formal: TType) : WExpr =
         let actual = if isByrefTy g actual then destByrefTy g actual else actual
 
         if not (this.IsSequence formal) then
+            if this.Rebuilds(actual, formal) then
+                let domain, has = destFunTy g actual
+                let wants = rangeOfFunTy g formal
+                let signature = layout.Signature(layout.WType domain, layout.WType has)
+
+                ir.Bind(
+                    value,
+                    fun inner ->
+                        let after (captured: WExpr list) (argument: WExpr) =
+                            let returned =
+                                WExpr.ClosureApply(
+                                    captured.Head,
+                                    [ argument ],
+                                    signature.FuncType,
+                                    signature.Base,
+                                    0,
+                                    signature.Result
+                                )
+
+                            this.Adapt(returned, has, wants)
+
+                        this.Closure(domain, wants, [ inner ], after)
+                )
             // a call through a constraint (`#IShow`) passes the value itself
-            if (layout.Shape formal).IsObject && not (layout.Shape actual).IsObject then
+            elif (layout.Shape formal).IsObject && not (layout.Shape actual).IsObject then
                 this.Box(actual, value)
             else
                 value
-        elif this.IsSequence actual then
+        else
+            let sequence = this.AsSequence(value, actual)
+
+            match this.ElementOf actual, this.ElementOf formal with
+            | Some has, Some wants when this.Rebuilds(has, wants) ->
+                let convert = this.Closure(has, wants, [], fun _ item -> this.Adapt(item, has, wants))
+                this.Library("SeqModule", "map", [ has; wants ], [ convert; sequence ])
+            | _ -> sequence
+
+    /// a collection as the library's sequence, with the elements it has
+    member private this.AsSequence(value: WExpr, actual: TType) : WExpr =
+        if this.IsSequence actual then
             value
         elif (this.EnumeratedBy actual).IsSome then
             this.OwnSequence(value, actual, (this.EnumeratedBy actual).Value)

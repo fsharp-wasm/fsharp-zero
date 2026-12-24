@@ -123,7 +123,8 @@ let filter (f: 'a -> bool) (array: 'a[]) =
 
 let where (f: 'a -> bool) (array: 'a[]) = filter f array
 let collect (f: 'a -> 'b[]) (array: 'a[]) = ofList (ListModule.collect (fun x -> toList (f x)) (toList array))
-let concat (arrays: 'a[] list) = ofList (ListModule.collect toList arrays)
+let concat (arrays: Sequence<'a[]>) =
+    ofList (ListModule.collect toList (Sequences.toList arrays))
 let partition (f: 'a -> bool) (array: 'a[]) = filter f array, filter (fun x -> not (f x)) array
 
 let tryFindIndex (f: 'a -> bool) (array: 'a[]) =
