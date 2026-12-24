@@ -60,7 +60,7 @@ dotnet src/Zero/bin/Release/net10.0/fsz.dll build App.fs -o app.wasm   # also: c
 **Compiles:** functions, closures, recursion and tail calls; generics by monomorphisation; records, unions, tuples, anonymous records, enums; classes, inheritance, interfaces, object expressions, `obj` and type tests;
 exceptions, `use`; `List`, `Array`, `Seq`, `Map`, `Set`, `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings;
 number parsing, `System.Math` and `MathF`; `static let` (also in generic types), `byref`, comparers, enumerators by hand, the program's own sequence types, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members; `async`; several files.
-Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), environment variables, the arguments of `main`, `ConcurrentDictionary`, `ArrayPool`, `CancellationToken.None`, and `File` and `Directory` over WASI with .NET's exceptions.
+Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), environment variables, the arguments of `main`, `ConcurrentDictionary`, `ArrayPool`, `CancellationToken.None`, `File` and `Directory` over WASI with .NET's exceptions, `TextWriter` and `TextReader` (console, standard input, strings, files; not yet byte streams), and composite formats (`{0,-6:F2}`, a literal only).
 `fsz run [--dir <directory>]... <app.wasm> [argument]...` gives a program its working directory and what `--dir` names, nothing else; under Node the host script checks this, which is no boundary for untrusted code (Wasmtime is).
 A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<directory>` for the same. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
 
@@ -73,7 +73,7 @@ Gates (2026-12-24, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 48 of 48 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 49 of 49 |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 57 files with their test suites and their own test framework | 290 of 290 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
@@ -85,10 +85,10 @@ Gates (2026-12-24, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 ### Towards compiling itself
 
 `fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`), 2026-12-24: the front end checks them,
-and the back end names 73 kinds of gaps at 79 places.
+and the back end names 70 kinds of gaps at 75 places.
 
-- Most kinds are the platform under the compiler: streams, diagnostics and metrics, reflection, `DateTime`, `ConditionalWeakTable`, `WeakReference`, `ImmutableArray`.
-- In the language: the address of a field, of an array element or of a module's mutable, `HashIdentity.Reference` (objects have no identity hash), `String.IndexOfAny`.
+- Most kinds are the platform under the compiler: byte streams, diagnostics and metrics, reflection, `DateTime`, `ConditionalWeakTable`, `WeakReference`, `ImmutableArray`.
+- In the language: the address of a field, of an array element or of a module's mutable and `HashIdentity.Reference` (objects have no identity hash).
 
 `FSComp.fs`, the resource texts, was 1823 of the first count's 1968 places: it looks its formats up by reflection. Its generator now also writes, under `FSZ`, every message as a plain function; without the define the file compiles
 to what it compiled to before. `tests/zero/resources.sh` asks all 1812 messages from both versions: 0 differences.

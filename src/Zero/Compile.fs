@@ -263,7 +263,19 @@ let private reflectionName (tcref: TyconRef) =
     String.concat "+" (compiled.Enclosing @ [ compiled.Name ])
 
 let private printers =
-    HashSet [ "printf"; "printfn"; "eprintf"; "eprintfn"; "sprintf"; "failwithf"; "ksprintf" ]
+    HashSet [
+        "printf"
+        "printfn"
+        "eprintf"
+        "eprintfn"
+        "sprintf"
+        "failwithf"
+        "ksprintf"
+        "kprintf"
+        "bprintf"
+        "fprintf"
+        "fprintfn"
+    ]
 
 /// the attribute of a guard: a function the build runs, and fails when it returns false
 [<Literal>]
@@ -313,6 +325,12 @@ let private libraryTypes =
         "System.Text.Encoding", "TextEncoding", "Encodings"
         "System.Buffers.ArrayPool`1", "ArrayPool`1", "ArrayPools"
         "System.IO.DirectoryInfo", "DirectoryInfo", "DirectoryInfos"
+        "System.IO.TextWriter", "TextWriter", "TextWriters"
+        "System.IO.StringWriter", "TextWriter", "StringWriters"
+        "System.IO.StreamWriter", "TextWriter", "StreamWriters"
+        "System.IO.TextReader", "TextReader", "TextReaders"
+        "System.IO.StringReader", "TextReader", "StringReaders"
+        "System.IO.StreamReader", "TextReader", "StreamReaders"
         "System.Collections.Generic.HashSet`1", "HashSet`1", "HashSets"
         "System.Collections.Generic.Queue`1", "Queue`1", "Queues"
         "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
@@ -334,10 +352,21 @@ let private methodModules =
         yield "System.Collections.IEnumerator", "Enumerators"
         yield "System.IO.Path", "Paths"
         yield "System.IO.File", "Files"
+        yield "System.Console", "Consoles"
         yield "System.IO.Directory", "Directories"
         yield "System.Environment", "Environments"
         yield "System.Threading.CancellationToken", "Cancellations"
         yield "System.Collections.Generic.KeyValuePair`2", "KeyValues"
+    ]
+
+/// types of .NET that share the library's type with a more general one
+let private indistinct =
+    HashSet [
+        "System.IO.StringWriter"
+        "System.IO.StreamWriter"
+        "System.IO.StringReader"
+        "System.IO.StreamReader"
+        "System.Collections.Concurrent.ConcurrentDictionary`2"
     ]
 
 /// the types of F# and .NET that a type of the library stands for: the library's name, then the other
@@ -1184,7 +1213,14 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | _ ->
             let declared =
                 match stripTyEqns g ty with
-                | TType_app(tcref, args, _) when tcref.IsRecordTycon || tcref.IsUnionTycon -> Some(tcref, args)
+                | TType_app(tcref, args, _) ->
+                    // what a type of the library stands for answers to what that one implements
+                    let own =
+                        match redirected.TryGetValue(fullName tcref) with
+                        | true, own -> own
+                        | _ -> tcref
+
+                    if own.IsRecordTycon || own.IsUnionTycon then Some(own, args) else None
                 | _ -> None
 
             let kinds =
@@ -1742,12 +1778,15 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
         let prefix = (if method.Name = ".ctor" then "New" else method.Name) + "_"
 
-        receiver
-        |> Option.orElseWith (fun () -> ofName method.DeclaringTypeRef.FullName)
-        |> Option.filter (fun methods ->
+        let has methods =
             library.Keys
             |> Seq.exists (fun (struct (container, name)) ->
-                container = methods && name.StartsWith(prefix, StringComparison.Ordinal)))
+                container = methods && name.StartsWith(prefix, StringComparison.Ordinal))
+
+        // a method the receiver's type inherits is in the module of the type that declares it
+        receiver
+        |> Option.filter has
+        |> Option.orElseWith (fun () -> ofName method.DeclaringTypeRef.FullName |> Option.filter has)
 
     /// A .NET method as the library's function `Name_signature`; the signature is .NET's declared one, so that the
     /// overload is the one the front end chose, and a function of the element type stands for any other
@@ -2069,6 +2108,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "StateMachineHelpers", "__debugPoint", _ -> WExpr.Nop
         | "Wasm", "memorySize", _ -> WExpr.MemorySize
         | "Wasm", "memoryGrow", [ pages ] -> WExpr.MemoryGrow pages
+        | "Operators", "stdin", _ -> this.Library("Consoles", "get_In_", [], [ unitValue ])
+        | "Operators", "stdout", _ -> this.Library("Consoles", "get_Out_", [], [ unitValue ])
+        | "Operators", "stderr", _ -> this.Library("Consoles", "get_Error_", [], [ unitValue ])
         | "Wasm", "procExit", _ -> effect (WExpr.Call("proc_exit", values, WType.Void))
         | "Wasm", call, _ when hostCalls.ContainsKey call ->
             calledHost.Add call |> ignore
@@ -2271,6 +2313,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// whether the value (an exception) is of the type
     member private this.TypeTest(value: WExpr, target: TType, m: range) : WExpr =
         match layout.Shape target, stripTyEqns g target with
+        // several types of .NET that one type of the library stands for cannot be told apart
+        | _, TType_app(tcref, _, _) when indistinct.Contains(fullName tcref) ->
+            unsupported m "a type test for %s" (fullName tcref)
         // a value in an `obj` is known by the box it is in
         | shape, _ when this.IsReferenceToObject value && not shape.IsObject && not (this.IsOpaque target) ->
             this.BoxType target |> ignore
@@ -2294,17 +2339,25 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
     member private this.Print(env: Env, name: string, typeArguments: TType list, arguments: Expr list, m: range) : WExpr =
         match name, arguments with
-        | "ksprintf", continuation :: arguments ->
-            let domain, result = destFunTy g (this.TypeOf(env, continuation))
-            let signature = layout.Signature(layout.WType domain, layout.WType result)
+        | ("ksprintf" | "kprintf" | "bprintf" | "fprintf" | "fprintfn"), target :: arguments ->
+            let targetType = this.TypeOf(env, target)
 
             ir.Bind(
-                this.Expr(notTail env, continuation),
-                fun continuation ->
-                    let apply line =
-                        WExpr.ClosureApply(continuation, [ line ], signature.FuncType, signature.Base, 0, signature.Result)
+                this.Expr(notTail env, target),
+                fun target ->
+                    let consume (line: WExpr) =
+                        match name with
+                        | "bprintf" ->
+                            andThen [ this.Library("StringBuilders", "Append_s", [], [ target; line ]) ] unitValue
+                        | "fprintf" -> this.Library("TextWriters", "append", [], [ target; line ])
+                        | "fprintfn" ->
+                            this.Library("TextWriters", "append", [], [ target; this.Joined [ line; ir.Literal "\n" ] ])
+                        | _ ->
+                            let domain, result = destFunTy g targetType
+                            let signature = layout.Signature(layout.WType domain, layout.WType result)
+                            WExpr.ClosureApply(target, [ line ], signature.FuncType, signature.Base, 0, signature.Result)
 
-                    this.Formatted(env, apply, List.last typeArguments, arguments, m)
+                    this.Formatted(env, consume, List.last typeArguments, arguments, m)
             )
         | _ ->
             let consume (line: WExpr) =
@@ -2423,28 +2476,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     | Format.Hole hole -> Some hole
                     | Format.Text _ -> None)
 
-            let finish (parts: WExpr list) =
-                let line =
-                    match parts with
-                    | [] -> ir.Literal ""
-                    | [ part ] -> part
-                    | _ ->
-                        let strings = layout.ArrayTypeOf stringType
-
-                        this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ])
-
-                consume line
-
             let render (values: (TType * WExpr) list) =
-                let rec each (segments: Format.Segment list) (values: (TType * WExpr) list) =
-                    match segments, values with
-                    | [], _ -> []
-                    | Format.Text t :: rest, _ -> ir.Literal t :: each rest values
-                    | Format.Hole hole :: rest, (ty, value) :: values ->
-                        this.Hole(hole, ty, value, m) :: each rest values
-                    | _ -> unsupported m "a format with fewer values than holes"
-
-                finish (each segments values)
+                consume (this.Rendered(segments, values, m))
 
             if not interpolated.IsEmpty then
                 // the values in order, then the text
@@ -2474,6 +2507,86 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
                 this.Apply(env, callee, arguments)
         | _ -> unsupported m "a printer without a format"
+
+    member private this.Joined(parts: WExpr list) : WExpr =
+        match parts with
+        | [] -> ir.Literal ""
+        | [ part ] -> part
+        | _ ->
+            let strings = layout.ArrayTypeOf stringType
+            this.Runtime("concatAll", [ WExpr.ArrayNewFixed(strings, parts, WType.Ref(strings, true)) ])
+
+    /// the text of a format: its own pieces, and a value for each of its holes, in the order of the holes
+    member private this.Rendered(segments: Format.Segment list, values: (TType * WExpr) list, m: range) : WExpr =
+        let rec each (segments: Format.Segment list) (values: (TType * WExpr) list) =
+            match segments, values with
+            | [], _ -> []
+            | Format.Text t :: rest, _ -> ir.Literal t :: each rest values
+            | Format.Hole hole :: rest, (ty, value) :: values -> this.Hole(hole, ty, value, m) :: each rest values
+            | _ -> unsupported m "a format with fewer values than holes"
+
+        this.Joined(each segments values)
+
+    /// What `String.Format`, `Console.Write` and a writer's `Write` make of their arguments, handed to `consume`: a
+    /// value's own text, or a composite format filled in.  The format has to be a literal
+    member private this.Written
+        (env: Env, parameters: ILType list, arguments: Expr list, consume: WExpr -> WExpr, m: range)
+        : WExpr =
+        let env = notTail env
+
+        let isString (ty: ILType) =
+            match ty with
+            | ILType.Boxed spec -> spec.TypeRef.FullName = "System.String"
+            | _ -> false
+
+        let plain: Format.Hole =
+            { Flags = 0; Width = 0; Precision = None; Kind = 'P'; Net = "" }
+
+        match arguments with
+        | [] -> consume (ir.Literal "")
+        | [ value ] ->
+            let value = this.Unboxed value
+            let ty = this.TypeOf(env, value)
+            let compiled = this.Expr(env, value)
+
+            if isArray1DTy g ty && typeEquiv g (destArrayTy g ty) g.char_ty then
+                ir.Bind(
+                    compiled,
+                    fun chars -> consume (this.Runtime("ofChars", [ chars; i32 0; WExpr.ArrayLen chars ]))
+                )
+            else
+                consume (this.Hole(plain, ty, compiled, m))
+        | format :: values when isString parameters.Head ->
+            let text =
+                match literalString format with
+                | Some text -> text
+                | None -> unsupported m "a format that is not a literal"
+
+            let segments, indices =
+                match Format.parseComposite text with
+                | Some parsed -> parsed
+                | None -> unsupported m "the format \"%s\"" text
+
+            // four and more values come as one array
+            let values =
+                match List.map stripDebugPoints values, parameters with
+                | [ Expr.Op(TOp.Array, _, items, _) ], [ _; ILType.Array _ ] -> items
+                | _, [ _; ILType.Array _ ] -> unsupported m "the arguments of a format as an array"
+                | values, _ -> values
+
+            let values = List.map this.Unboxed values
+            let types = values |> List.map (fun e -> this.TypeOf(env, e))
+
+            if indices |> List.exists (fun i -> i >= values.Length) then
+                unsupported m "a format that names an argument it is not given"
+
+            ir.BindAll(
+                values |> List.map (fun e -> this.Expr(env, e)),
+                fun values ->
+                    let values = Array.ofList (List.zip types values)
+                    consume (this.Rendered(segments, [ for i in indices -> values[i] ], m))
+            )
+        | _ -> unsupported m "writing with these arguments"
 
     member private _.Unboxed(e: Expr) : Expr =
         match strip e with
@@ -3403,6 +3516,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     | _ -> '/' // the directory separators, and the one after a volume
 
                 (i32 (int value), returns.Head) :: stack
+            | I_ldsfld(_, field), _ when field.DeclaringTypeRef.FullName = "System.String" && field.Name = "Empty" ->
+                (ir.Literal "", returns.Head) :: stack
             | AI_nop, _ -> stack
             | AI_add, _ -> numeric WBinaryOp.Add
             | AI_sub, _ -> numeric WBinaryOp.Sub
@@ -3463,6 +3578,38 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     member private this.Method(env: Env, method: ILMethodRef, arguments: Expr list, result: TType, m: range) : WExpr =
         let inner = notTail env
         let method, arguments = withoutCulture method arguments
+        let written arguments consume = this.Written(env, method.ArgTypes, arguments, consume, m)
+
+        let ended (text: WExpr) =
+            if method.Name = "WriteLine" then
+                this.Joined [ text; ir.Literal "\n" ]
+            else
+                text
+
+        match method.DeclaringTypeRef.FullName, method.Name, arguments with
+        | "System.Console", ("Write" | "WriteLine"), values ->
+            written values (fun text -> this.Runtime("write", [ i32 1; ended text ]))
+        | ("System.IO.TextWriter" | "System.IO.StringWriter" | "System.IO.StreamWriter"),
+          ("Write" | "WriteLine"),
+          writer :: values ->
+            ir.Bind(
+                this.Expr(inner, writer),
+                fun writer ->
+                    written values (fun text -> this.Library("TextWriters", "append", [], [ writer; ended text ]))
+            )
+        | "System.String", "Format", values -> written values id
+        | "System.Text.StringBuilder", "AppendFormat", builder :: values ->
+            ir.Bind(
+                this.Expr(inner, builder),
+                fun builder ->
+                    written values (fun text -> this.Library("StringBuilders", "Append_s", [], [ builder; text ]))
+            )
+        | _ -> this.PlainMethod(env, method, arguments, result, m)
+
+    member private this.PlainMethod
+        (env: Env, method: ILMethodRef, arguments: Expr list, result: TType, m: range)
+        : WExpr =
+        let inner = notTail env
         // `System.Array`'s methods take any array as their base class; here each keeps its own type
         let arguments =
             if method.DeclaringTypeRef.FullName = "System.Array" then

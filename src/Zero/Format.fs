@@ -79,3 +79,58 @@ let parse (format: string) : Segment list option =
         |> Some
     else
         None
+
+let private item =
+    Regex(@"\{\{|\}\}|\{(?<index>\d+)(?:,\s*(?<width>-?\d+))?(?::(?<format>[^{}]*))?\}|[{}]")
+
+/// A composite format of .NET (`{0,-8:F2}`): its segments as for an interpolated string, and for each hole which
+/// argument fills it.  `None` for one that .NET would refuse
+let parseComposite (format: string) : (Segment list * int list) option =
+    let segments = Collections.Generic.List<Segment>()
+    let indices = Collections.Generic.List<int>()
+    let pending = Text.StringBuilder()
+    let mutable at = 0
+    let mutable valid = true
+
+    let flush () =
+        if pending.Length > 0 then
+            segments.Add(Text(string pending))
+            pending.Clear() |> ignore
+
+    for m in item.Matches format do
+        pending.Append(format, at, m.Index - at) |> ignore
+        at <- m.Index + m.Length
+
+        match m.Value with
+        | "{{" -> pending.Append '{' |> ignore
+        | "}}" -> pending.Append '}' |> ignore
+        | "{"
+        | "}" -> valid <- false
+        | _ ->
+            flush ()
+
+            let width =
+                match m.Groups["width"] with
+                | g when g.Success -> int g.Value
+                | _ -> 0
+
+            indices.Add(int m.Groups["index"].Value)
+
+            segments.Add(
+                Hole
+                    {
+                        Flags = if width < 0 then flag '-' else 0
+                        Width = abs width
+                        Precision = None
+                        Kind = 'P'
+                        Net = m.Groups["format"].Value
+                    }
+            )
+
+    pending.Append(format.Substring at) |> ignore
+    flush ()
+
+    if valid then
+        Some(List.ofSeq segments, List.ofSeq indices)
+    else
+        None

@@ -32,6 +32,9 @@ export FSZ_CASE_VARIABLE='grün = ✓'
 # and what its `main` is given
 arguments=(one 'two words' 'ü')
 
+# and reads from standard input: lines of several kinds, and more than one read takes, with characters of several bytes
+{ printf 'first line\ngrün €\r\nthird\n'; for i in $(seq 1 4000); do printf 'zeile %d äöü€😀 ' "$i"; done; printf '\nthe last one'; } >"$out/stdin"
+
 # every run of a case starts in the same directory, empty
 fresh() { rm -rf "$out/$1.work" && mkdir "$out/$1.work" && cd "$out/$1.work"; }
 
@@ -68,10 +71,10 @@ $(head -3 "$out/$name.fsz")"
     else
         echo "$config" >"$out/$name.runtimeconfig.json"
         # in a subshell, so that the shell does not report an abort of its own
-        (fresh "$name" && "$dotnet" "$out/$name.dll" "${arguments[@]}" >"$out/$name.net"; exit $?) 2>/dev/null
+        (fresh "$name" && "$dotnet" "$out/$name.dll" "${arguments[@]}" <"$out/stdin" >"$out/$name.net"; exit $?) 2>/dev/null
         expected=$?
         for engine in "${engines[@]}"; do
-            (fresh "$name" && FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" "${arguments[@]}" >"$out/$name.$engine" 2>"$out/$name.$engine.err")
+            (fresh "$name" && FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" "${arguments[@]}" <"$out/stdin" >"$out/$name.$engine" 2>"$out/$name.$engine.err")
             actual=$?
             if [ $actual -ne $expected ] || ! cmp -s "$out/$name.net" "$out/$name.$engine"; then
                 problem="$engine: exit $actual (.NET $expected)

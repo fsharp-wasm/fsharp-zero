@@ -122,6 +122,26 @@ module Strings =
 
     let IndexOf_s (text: string) (part: string) = IndexOf_si text part 0
 
+    let IndexOfAny_aii (text: string) (anyOf: char[]) (start: int) (count: int) =
+        if start < 0 || count < 0 || count > text.Length - start then
+            raise (System.ArgumentOutOfRangeException "startIndex")
+        else
+            let mutable at = start
+            let mutable found = -1
+
+            while found < 0 && at < start + count do
+                if Array.contains text.[at] anyOf then
+                    found <- at
+
+                at <- at + 1
+
+            found
+
+    let IndexOfAny_ai (text: string) (anyOf: char[]) (start: int) =
+        IndexOfAny_aii text anyOf start (text.Length - start)
+
+    let IndexOfAny_a (text: string) (anyOf: char[]) = IndexOfAny_aii text anyOf 0 text.Length
+
     let LastIndexOf_c (text: string) (c: char) =
         let mutable i = text.Length - 1
 
