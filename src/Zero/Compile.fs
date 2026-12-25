@@ -3576,6 +3576,107 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             ignore resultType
             unitValue
 
+    /// The place an address points to: what reads it, and how it is written.  The address is rewritten to the expression
+    /// that reads the variable; the shape of what that compiles to says where a value is stored.  What a place is made of
+    /// (an object, an array and an index) is computed once
+    member private this.Place(env: Env, address: Expr, use': WExpr * (WExpr -> WExpr) -> WExpr) : WExpr =
+        let inner = notTail env
+
+        let rec writable (read: WExpr) =
+            match read with
+            | WExpr.LocalGet(name, _) -> use' (read, fun value -> WExpr.Assign(name, value))
+            | WExpr.GlobalGet(name, _) -> use' (read, fun value -> WExpr.GlobalSet(name, value))
+            | WExpr.StructGet(target, field, ty) ->
+                ir.Bind(
+                    target,
+                    fun target ->
+                        use' (WExpr.StructGet(target, field, ty), fun value -> WExpr.StructSet(target, field, value))
+                )
+            | WExpr.ArrayGet(array, index, ty) ->
+                ir.BindAll(
+                    [ array; index ],
+                    function
+                    | [ array; index ] ->
+                        use' (WExpr.ArrayGet(array, index, ty), fun value -> WExpr.ArraySet(array, index, value))
+                    | _ -> unsupported address.Range "this address"
+                )
+            // what runs before the place is reached, as the initialiser of a static field
+            | WExpr.Sequence items -> andThen (List.take (items.Length - 1) items) (writable (List.last items))
+            | _ -> unsupported address.Range "this address"
+
+        let read (e: Expr) = writable (this.Expr(inner, e))
+
+        match stripDebugPoints address with
+        // the check that a type is initialised, ahead of its static field
+        | Expr.Sequential(first, rest, NormalSeq, _) ->
+            andThen [ this.Expr(inner, first) ] (this.Place(env, rest, use'))
+        | Expr.Op(TOp.LValueOp(LAddrOf _, vref), _, [], m) -> read (exprForValRef m vref)
+        | Expr.Op(TOp.ValFieldGetAddr(field, _), types, target, m) ->
+            read (Expr.Op(TOp.ValFieldGet field, types, target, m))
+        | Expr.Op(TOp.RefAddrGet _, [ element ], [ cell ], m) -> read (mkRefCellGet g m element cell)
+        | Expr.Op(TOp.ILAsm([ I_ldelema _ ], [ element ]), _, [ array; index ], _) ->
+            let element = layout.WType(instType env.Types (destByrefTy g element))
+            writable (WExpr.ArrayGet(this.Expr(inner, array), this.Expr(inner, index), element))
+        | Expr.Val(vref, _, m) when isByrefTy g vref.Type ->
+            read (Expr.Op(TOp.LValueOp(LByrefGet, vref), [], [], m))
+        | _ -> unsupported address.Range "this address"
+
+    /// `Interlocked` and `Volatile`.  There is one thread, so each reads and writes one place with nothing in between
+    member private this.Atomic(env: Env, name: string, address: Expr, operands: Expr list, m: range) : WExpr =
+        this.Place(
+            env,
+            address,
+            fun (read, write) ->
+                let ty = exprWType read
+
+                ir.BindAll(
+                    [ for e in operands -> this.Expr(notTail env, e) ],
+                    fun operands ->
+                        ir.Bind(
+                            read,
+                            fun previous ->
+                                // the new value is stored and returned
+                                let advance op (by: WExpr) =
+                                    ir.Bind(binary op ty previous by, fun next -> andThen [ write next ] next)
+
+                                // the value is stored and the old one returned
+                                let replace value = andThen [ write value ] previous
+
+                                let one = if ty = WType.I64 then i64 1L else i32 1
+
+                                // .NET compares floating point numbers by their bits and references by identity
+                                let same (a: WExpr) (b: WExpr) =
+                                    let bits op ty x = WExpr.Unary(op, x, ty)
+
+                                    match ty with
+                                    | WType.F64 ->
+                                        let bits = bits WUnaryOp.ReinterpretF64ToI64 WType.I64
+                                        compare WCompareOp.Eq (bits a) (bits b)
+                                    | WType.F32 ->
+                                        let bits = bits WUnaryOp.ReinterpretF32ToI32 WType.I32
+                                        compare WCompareOp.Eq (bits a) (bits b)
+                                    | WType.Ref _ -> compare WCompareOp.RefEq a b
+                                    | _ -> compare WCompareOp.Eq a b
+
+                                match name, operands with
+                                | "Read", [] -> previous
+                                | "Write", [ value ] -> effect (write value)
+                                | "Increment", [] -> advance WBinaryOp.Add one
+                                | "Decrement", [] -> advance WBinaryOp.Sub one
+                                | "Add", [ value ] -> advance WBinaryOp.Add value
+                                | "Exchange", [ value ] -> replace value
+                                | "And", [ value ] -> replace (binary WBinaryOp.And ty previous value)
+                                | "Or", [ value ] -> replace (binary WBinaryOp.Or ty previous value)
+                                | "CompareExchange", [ value; comparand ] ->
+                                    let store =
+                                        WExpr.If(same previous comparand, write value, WExpr.Nop, WType.Void)
+
+                                    andThen [ store ] previous
+                                | _ -> unsupported m "%s with these arguments" name
+                        )
+                )
+        )
+
     /// The .NET methods that F# code reaches directly
     member private this.Method(env: Env, method: ILMethodRef, arguments: Expr list, result: TType, m: range) : WExpr =
         let inner = notTail env
@@ -3599,6 +3700,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 fun writer ->
                     written values (fun text -> this.Library("TextWriters", "append", [], [ writer; ended text ]))
             )
+        | ("System.Threading.Interlocked" | "System.Threading.Volatile"), name, address :: operands ->
+            this.Atomic(env, name, address, operands, m)
+        | "System.Threading.Interlocked", ("MemoryBarrier" | "MemoryBarrierProcessWide"), [] -> unitValue
         | "System.String", "Format", values -> written values id
         | "System.Text.StringBuilder", "AppendFormat", builder :: values ->
             ir.Bind(

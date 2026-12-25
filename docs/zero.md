@@ -60,11 +60,11 @@ dotnet src/Zero/bin/Release/net10.0/fsz.dll build App.fs -o app.wasm   # also: c
 **Compiles:** functions, closures, recursion and tail calls; generics by monomorphisation; records, unions, tuples, anonymous records, enums; classes, inheritance, interfaces, object expressions, `obj` and type tests;
 exceptions, `use`; `List`, `Array`, `Seq`, `Map` and `Set` (those of `fsharp-wasm-core`), `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings;
 number parsing (with `NumberStyles` for white space, sign, point, exponent and group separators), `System.Math` and `MathF`; `static let` (also in generic types), `byref`, comparers, enumerators by hand, the program's own sequence types, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members; `async`; several files.
-Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), environment variables, the arguments of `main`, `ConcurrentDictionary`, `ArrayPool`, `CancellationToken.None`, `File` and `Directory` over WASI with .NET's exceptions, `TextWriter` and `TextReader` (console, standard input, strings, files; not yet byte streams), and composite formats (`{0,-6:F2}`, a literal only).
+Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), environment variables, the arguments of `main`, `ConcurrentDictionary`, `ArrayPool`, `CancellationToken.None`, `Interlocked` and `Volatile` (on a local, module value, field, static field, `ref` or array element), `File` and `Directory` over WASI with .NET's exceptions, `TextWriter` and `TextReader` (console, standard input, strings, files; not yet byte streams), and composite formats (`{0,-6:F2}`, a literal only).
 `fsz run [--dir <directory>]... <app.wasm> [argument]...` gives a program its working directory and what `--dir` names, nothing else; under Node the host script checks this, which is no boundary for untrusted code (Wasmtime is).
 A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<directory>` for the same. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
 
-**Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; events; the address of a field or an array element; two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
+**Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; events; a field or an array element passed as a `byref` to an F# function; two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
 a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
 
 **Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; a rented array is a new one; `Dictionary` and hash codes are our own (order of enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
@@ -73,7 +73,7 @@ Gates (2026-12-24, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 52 of 52 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 53 of 53 |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
@@ -101,7 +101,7 @@ Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`
 and the back end names 70 kinds of gaps at 75 places.
 
 - Most kinds are the platform under the compiler: byte streams, diagnostics and metrics, reflection, `DateTime`, `ConditionalWeakTable`, `WeakReference`, `ImmutableArray`.
-- In the language: the address of a field, of an array element or of a module's mutable and `HashIdentity.Reference` (objects have no identity hash).
+- In the language: `HashIdentity.Reference` (objects have no identity hash). The addresses the files take go to `Interlocked`, closed the same day.
 
 `FSComp.fs`, the resource texts, was 1823 of the first count's 1968 places: it looks its formats up by reflection. Its generator now also writes, under `FSZ`, every message as a plain function; without the define the file compiles
 to what it compiled to before. `tests/zero/resources.sh` asks all 1812 messages from both versions: 0 differences.
