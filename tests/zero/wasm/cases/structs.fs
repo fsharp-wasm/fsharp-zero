@@ -12,6 +12,26 @@ type Vec =
 type Size = { Width: int; Height: int } with
     member s.Area = s.Width * s.Height
 
+/// as the flags of the compiler's own tree: a struct with a constructor, kept in a field that changes
+[<Struct>]
+type Flags(bits: int64) =
+    member _.IsSet = bits &&& 1L <> 0L
+    member _.Bits = bits
+    member _.With(more: int64) = Flags(bits ||| more)
+
+type Node =
+    { mutable NodeFlags: Flags }
+
+    member n.IsSet = n.NodeFlags.IsSet
+    member n.Set() = n.NodeFlags <- n.NodeFlags.With 1L
+
+type Holder() =
+    let mutable flags = Flags 6L
+    static let mutable shared = Flags 8L
+    member _.Bits = flags.Bits
+    member _.Change() = flags <- flags.With 1L
+    static member Shared = shared.Bits
+
 type Shape =
     | Circle of center: Vec * radius: float32
     | Box of at: Vec * size: Size
@@ -43,6 +63,15 @@ let main _ =
             (MathF.Truncate x)
 
     printfn "%f %f %f" (MathF.Max(1.0f, 2.0f)) (MathF.Abs -3.5f) (MathF.Pow(2.0f, 10.0f))
+    let node = { NodeFlags = Flags 0L }
+    let before = node.NodeFlags
+    printfn "%b %d" node.IsSet node.NodeFlags.Bits
+    node.Set()
+    printfn "%b %d %b" node.IsSet node.NodeFlags.Bits before.IsSet
+    let holder = Holder()
+    printfn "%d" holder.Bits
+    holder.Change()
+    printfn "%d %d" holder.Bits Holder.Shared
     let mutable at = points.[0]
     printf "%f " at.Length
     at <- at.Add at

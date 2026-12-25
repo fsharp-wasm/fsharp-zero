@@ -14,13 +14,25 @@ exception Unsupported of what: string * range: range
 let unsupported (m: range) fmt =
     Printf.ksprintf (fun what -> raise (Unsupported(what, m))) fmt
 
+let private unchanging (tycon: Entity) =
+    tycon.AllFieldsArray |> Array.forall (fun f -> not f.IsMutable)
+
+/// A class, or a struct with a constructor or `val` fields and nothing that changes: both are objects here
+let isClass (tcref: TyconRef) =
+    let tycon = tcref.Deref
+
+    tycon.IsFSharpClassTycon
+    || tycon.IsFSharpStructOrEnumTycon
+       && not (tycon.IsStructRecordOrUnionTycon || tycon.IsEnumTycon)
+       && unchanging tycon
+
 /// What the values of an F# type are at run time
 /// an F# struct without mutable fields: its address can only be used to read it, so a copy of the value does
 let isImmutableStruct (g: TcGlobals) (ty: TType) =
     match tryTcrefOfAppTy g ty with
     | ValueSome tcref ->
-        tcref.Deref.IsStructRecordOrUnionTycon
-        && tcref.Deref.AllFieldsArray |> Array.forall (fun f -> not f.IsMutable)
+        tcref.Deref.IsFSharpStructOrEnumTycon
+        && unchanging tcref.Deref
     | ValueNone -> false
 
 [<RequireQualifiedAccess; NoEquality; NoComparison>]
@@ -298,10 +310,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | ty when (this.DelegateTy ty).IsSome -> this.Shape((this.DelegateTy ty).Value)
         | ty when (this.AsSequence ty).IsSome -> this.Shape((this.AsSequence ty).Value)
         | TType_app(tcref, args, _) ->
-            let tcref =
-                match redirect tcref with
-                | ValueSome own -> own
-                | ValueNone -> tcref
+            let tcref = this.Own tcref
 
             match primitives.TryGetValue(fullName tcref) with
             | true, shape -> shape
@@ -311,7 +320,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | _ when tcref.IsRecordTycon -> Shape.Record(tcref, args)
             | _ when tcref.IsFSharpException -> Shape.Exception
             // interfaces of .NET too: the program may implement them
-            | _ when tcref.Deref.IsFSharpClassTycon || isInterfaceTy g ty -> Shape.Object(tcref, args)
+            | _ when isClass tcref || isInterfaceTy g ty -> Shape.Object(tcref, args)
             | _ -> unsupported tcref.Range "the type %s" (fullName tcref)
         | TType_ucase(ucref, args) -> Shape.Union(ucref.TyconRef, args)
         | TType_forall(_, body) -> this.Shape body
@@ -319,6 +328,12 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | TType_measure _ -> Shape.Opaque
         // an anonymous record is the tuple of its fields, which the typed tree holds in the order of their names
         | TType_anon(_, elements) -> Shape.Tuple elements
+
+    /// The type as it is implemented, where `tcref` is a view of it
+    member _.Own(tcref: TyconRef) : TyconRef =
+        match redirect tcref with
+        | ValueSome own -> own
+        | ValueNone -> tcref
 
     /// A name for a type that is the same for equal types: the key of generic instantiations
     member this.Key(ty: TType) : string =
@@ -445,12 +460,15 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         match tcref.TypeContents.tcaug_super with
         | Some ty ->
             match stripTyEqns g (instType (mkTyparInst tcref.Typars args) ty) with
-            | TType_app(super, superArgs, _) when not (isObjTyAnyNullness g ty) -> Some(super, superArgs)
+            | TType_app(super, superArgs, _) when not (isObjTyAnyNullness g ty || fullName super = "System.ValueType") ->
+                Some(super, superArgs)
             | _ -> None
         | None -> None
 
     /// the fields of a class, those of its base classes first
     member this.ClassFields(tcref: TyconRef, args: TType list) : (string * TType) list =
+        let tcref = this.Own tcref
+
         let inherited =
             match this.BaseClass(tcref, args) with
             | Some(super, superArgs) -> this.ClassFields(super, superArgs)
@@ -464,6 +482,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
     /// the index of a class's own field in its struct
     member this.ClassField(tcref: TyconRef, args: TType list, name: string) : int =
+        let tcref = this.Own tcref
+
         let inherited =
             match this.BaseClass(tcref, args) with
             | Some(super, superArgs) -> this.ClassFields(super, superArgs).Length
@@ -472,6 +492,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         1 + inherited + (tcref.AllInstanceFieldsAsList |> List.findIndex (fun f -> f.LogicalName = name))
 
     member this.ClassType(tcref: TyconRef, args: TType list) : int =
+        let tcref = this.Own tcref
+
         let key = "class:" + this.Key(TType_app(tcref, args, g.knownWithoutNull))
 
         match memo.TryGetValue key with

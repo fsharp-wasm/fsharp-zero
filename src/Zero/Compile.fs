@@ -270,7 +270,7 @@ let private isVirtual (vref: ValRef) =
         && (info.MemberFlags.IsDispatchSlot || info.MemberFlags.IsOverrideOrExplicitImpl)
         ->
         let tycon = vref.MemberApparentEntity
-        tycon.IsFSharpInterfaceTycon || tycon.Deref.IsFSharpClassTycon
+        tycon.IsFSharpInterfaceTycon || isClass tycon
     | _ -> false
 
 /// `fun () -> body`, `fun i -> body` as loops and handlers come
@@ -1163,7 +1163,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// a static member an F# type declares, with the type arguments of the type
     member private _.OwnMember(ty: TType, name: string) : (Function * TType list) option =
         match stripTyEqnsAndMeasureEqns g ty with
-        | TType_app(tcref, args, _) when tcref.IsUnionTycon || tcref.IsRecordTycon || tcref.Deref.IsFSharpClassTycon ->
+        | TType_app(tcref, args, _) when tcref.IsUnionTycon || tcref.IsRecordTycon || isClass tcref ->
             tcref.MembersOfFSharpTyconSorted
             |> List.tryPick (fun vref ->
                 match vref.MemberInfo, functions.TryGetValue(identity g vref.Deref) with
@@ -1583,7 +1583,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 allocators[key] <- name
 
                 let tcref, args =
-                    match stripTyEqns g self with
+                    // the constructor of a struct takes `this` by address
+                    match stripTyEqns g (if isByrefTy g self then destByrefTy g self else self) with
                     | TType_app(tcref, args, _) -> tcref, args
                     | _ -> unsupported fn.Val.Range "a constructor of this type"
 
@@ -1638,7 +1639,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
         let baseClass =
             match stripTyEqns g objTy with
-            | TType_app(tcref, args, _) when tcref.Deref.IsFSharpClassTycon -> Some(tcref, args)
+            | TType_app(tcref, args, _) when isClass tcref -> Some(tcref, args)
             | _ -> None
 
         let chain =
@@ -3372,11 +3373,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             this.Operation(env, whole, TOp.ValFieldGet rfref, types, arguments, m)
         | TOp.UnionCaseFieldGetAddr(ucref, i, _), _ when this.ReadsStruct(env, whole) ->
             this.Operation(env, whole, TOp.UnionCaseFieldGet(ucref, i), types, arguments, m)
-        | TOp.ValFieldGet rfref, [ target ] when rfref.TyconRef.Deref.IsFSharpClassTycon ->
+        | TOp.ValFieldGet rfref, [ target ] when isClass rfref.TyconRef ->
             let cast = WType.Ref(layout.ClassType(rfref.TyconRef, types), true)
             let index = layout.ClassField(rfref.TyconRef, types, rfref.FieldName)
             WExpr.StructGet(WExpr.Cast(value target, cast), index, resultType ())
-        | TOp.ValFieldSet rfref, [ target; assigned ] when rfref.TyconRef.Deref.IsFSharpClassTycon ->
+        | TOp.ValFieldSet rfref, [ target; assigned ] when isClass rfref.TyconRef ->
             let cast = WType.Ref(layout.ClassType(rfref.TyconRef, types), true)
             let index = layout.ClassField(rfref.TyconRef, types, rfref.FieldName)
             let target = WExpr.Cast(value target, cast)
@@ -4028,6 +4029,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         match contents with
         | TMDefs definitions -> definitions |> List.iter (fun d -> this.Declare(d, isLibrary))
         | TMDefRec(tycons = tycons; bindings = bindings) ->
+            // another file sees a type as the signature shows it: without what it hides.  Here it is the type itself
+            for tycon in tycons do
+                redirected[fullName (mkLocalEntityRef tycon)] <- mkLocalEntityRef tycon
+
             // types of the library that stand for types of .NET and FSharp.Core
             if isLibrary then
                 for tycon in tycons do
