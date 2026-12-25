@@ -58,14 +58,14 @@ dotnet src/Zero/bin/Release/net10.0/fsz.dll build App.fs -o app.wasm   # also: c
 `fsz build` takes source files in compilation order, not project files. `fsz check` lists everything in them that fsz cannot compile yet, most frequent first. The module is a WASI preview 1 program.
 
 **Compiles:** functions, closures, recursion and tail calls; generics by monomorphisation; records, unions, tuples, anonymous records, enums; classes, inheritance, interfaces, object expressions, `obj` and type tests;
-exceptions, `use`; `List`, `Array`, `Seq`, `Map` and `Set` (those of `fsharp-wasm-core`), `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings;
-number parsing (with `NumberStyles` for white space, sign, point, exponent and group separators), `System.Math` and `MathF`; `static let` (also in generic types), `byref`, comparers, enumerators by hand, the program's own sequence types, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members; `async`; several files.
+exceptions, `use`; `List`, `Array`, `Seq`, `Map` and `Set` (those of `fsharp-wasm-core`), `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings, with formats as values (one's own `trace "%d"` over `ksprintf`, `kfprintf` or `kprintf`);
+number parsing (with `NumberStyles` for white space, sign, point, exponent and group separators), `System.Math` and `MathF`; `static let` (also in generic types), `byref`, comparers, enumerators by hand, the program's own sequence types, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members, among them those with a constructor; `async`; several files with their signature files.
 Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), environment variables, the arguments of `main`, `ConcurrentDictionary`, `ArrayPool`, `CancellationToken.None`, `Interlocked` and `Volatile` (on a local, module value, field, static field, `ref` or array element), `File` and `Directory` over WASI with .NET's exceptions, `TextWriter` and `TextReader` (console, standard input, strings, files; not yet byte streams), and composite formats (`{0,-6:F2}`, a literal only).
 `fsz run [--dir <directory>]... <app.wasm> [argument]...` gives a program its working directory and what `--dir` names, nothing else; under Node the host script checks this, which is no boundary for untrusted code (Wasmtime is).
 A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<directory>` for the same. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
 
 **Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; events; a field or an array element passed as a `byref` to an F# function; two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
-a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
+a format that is put together at run time; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
 
 **Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; an exception keeps no inner exception (and `InnerException` does not compile); a rented array is a new one; `Dictionary` and hash codes are our own (order of enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
 
@@ -73,7 +73,7 @@ Gates (2026-12-25, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 54 of 54 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 56 of 56 |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
@@ -98,7 +98,9 @@ Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`
 ### Towards compiling itself
 
 `tests/zero/self.sh` asks `fsz check` about everything fsz is made of: the compiler without the interactive shell, the IR of `fsharp-wasm` and `src/Zero`. 2026-12-25, 403 files: the front end checks them all,
-and the back end names 344 kinds of gaps at 748 places. The most frequent: format strings passed around as values (183 places), the address of a field (about 100), functions of signature files not found.
+and the back end names 243 kinds of gaps at 402 places (344 at 748 that morning, before values of signature files were found under any spelling of their types, structs with a constructor were laid out and formats could be
+values). The most frequent: `typeof` and `%A` of a function (20 each), `String.Compare` (14), `BitConverter.GetBytes` (13). The diagnostic texts of `FSStrings.resx` are still read by reflection (`Utilities/sr.fs`) and need
+a form without it.
 
 `fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`): the front end checks them. The back end named
 70 kinds of gaps on 2026-12-24 and names 62 on 2026-12-25.

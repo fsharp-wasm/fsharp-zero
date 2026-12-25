@@ -172,6 +172,7 @@ let tryHead (array: 'a[]) = if array.Length = 0 then None else Some array.[0]
 let head (array: 'a[]) = if array.Length = 0 then emptyInput () else array.[0]
 let tryLast (array: 'a[]) = if array.Length = 0 then None else Some array.[array.Length - 1]
 let last (array: 'a[]) = if array.Length = 0 then emptyInput () else array.[array.Length - 1]
+let item (index: int) (array: 'a[]) = array.[index]
 let tryItem (index: int) (array: 'a[]) = if index < 0 || index >= array.Length then None else Some array.[index]
 let tail (array: 'a[]) = if array.Length = 0 then emptyInput () else sub array 1 (array.Length - 1)
 let skip (count: int) (array: 'a[]) = ofList (ListModule.skip count (toList array))

@@ -305,7 +305,27 @@ let private printers =
         "bprintf"
         "fprintf"
         "fprintfn"
+        "kfprintf"
+        "kbprintf"
     ]
+
+/// a call of the constructor of `PrintfFormat`, as the checker writes a literal format
+let private (|NewFormat|_|) (e: Expr) =
+    match e with
+    | Expr.App(f, _, _, arguments, _) ->
+        match stripExpr f with
+        | Expr.Val(vref, _, _) when vref.LogicalName = ".ctor" ->
+            match vref.ApparentEnclosingEntity with
+            | Parent entity when shortName (fullName entity) = "PrintfFormat" -> Some arguments
+            | _ -> None
+        | _ -> None
+    | _ -> None
+
+/// the printer a format makes, and what that printer results in
+let private formatTypes (g: TcGlobals) (format: TType) =
+    match stripTyEqns g format with
+    | TType_app(_, printer :: _ :: _ :: result :: _, _) -> printer, result
+    | _ -> failwithf "not the type of a format: %s" (NicePrint.minimalStringOfType (DisplayEnv.Empty g) format)
 
 /// the attribute of a guard: a function the build runs, and fails when it returns false
 [<Literal>]
@@ -1075,7 +1095,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             | ParentNone -> ""
 
         match name, arguments with
-        | _ when printers.Contains name -> this.Print(env, name, typeArguments, arguments, m)
+        | _ when printers.Contains name -> this.Print(env, name, arguments, m)
+        | "New", _ when container = "PrintfFormat" -> this.FormatValue(env, List.truncate 4 typeArguments, arguments, m)
+        | "get_Value", format :: _ when container = "PrintfFormat" ->
+            WExpr.StructGet(this.Expr(notTail env, format), 0, layout.WType g.string_ty)
         // `[ a .. b ]` and `[| a .. b |]` are filled directly instead of through a sequence
         | ("toList" | "toArray" | "ofSeq"), [ IntRange g (first, step, last) ] ->
             let value (e: Expr) = this.Expr(notTail env, e)
@@ -2383,39 +2406,173 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
     // ── printf ───────────────────────────────────────────────────────────────
 
-    member private this.Print(env: Env, name: string, typeArguments: TType list, arguments: Expr list, m: range) : WExpr =
-        match name, arguments with
-        | ("ksprintf" | "kprintf" | "bprintf" | "fprintf" | "fprintfn"), target :: arguments ->
-            let targetType = this.TypeOf(env, target)
+    member private this.Print(env: Env, name: string, arguments: Expr list, m: range) : WExpr =
+        // ahead of the format: where the line goes
+        let ahead =
+            match name with
+            | "kfprintf"
+            | "kbprintf" -> 2
+            | "ksprintf"
+            | "kprintf"
+            | "bprintf"
+            | "fprintf"
+            | "fprintfn" -> 1
+            | _ -> 0
 
-            ir.Bind(
-                this.Expr(notTail env, target),
-                fun target ->
-                    let consume (line: WExpr) =
-                        match name with
-                        | "bprintf" ->
-                            andThen [ this.Library("StringBuilders", "Append_s", [], [ target; line ]) ] unitValue
-                        | "fprintf" -> this.Library("TextWriters", "append", [], [ target; line ])
-                        | "fprintfn" ->
-                            this.Library("TextWriters", "append", [], [ target; this.Joined [ line; ir.Literal "\n" ] ])
-                        | _ ->
-                            let domain, result = destFunTy g targetType
-                            let signature = layout.Signature(layout.WType domain, layout.WType result)
-                            WExpr.ClosureApply(target, [ line ], signature.FuncType, signature.Base, 0, signature.Result)
+        if arguments.Length <= ahead then
+            unsupported m "a printer without a format"
 
-                    this.Formatted(env, consume, List.last typeArguments, arguments, m)
+        let targets, arguments = List.splitAt ahead arguments
+        let format, arguments = arguments.Head, arguments.Tail
+        let targetTypes = targets |> List.map (fun e -> this.TypeOf(env, e))
+
+        let consume (targets: WExpr list) (line: WExpr) : WExpr =
+            let write (descriptor: int) (verb: string) = this.Runtime(verb, [ i32 descriptor; line ])
+
+            let append (writer: WExpr) (line: WExpr) =
+                this.Library("TextWriters", "append", [], [ writer; line ])
+
+            let add (builder: WExpr) =
+                this.Library("StringBuilders", "Append_s", [], [ builder; line ])
+
+            let proceed (value: WExpr) =
+                this.Invoked(targets.Head, targetTypes.Head, value)
+
+            match name, targets with
+            | "sprintf", _ -> line
+            | "failwithf", _ -> ops.Raise(Kind.Failure, line)
+            | "printfn", _ -> write 1 "writeLine"
+            | "printf", _ -> write 1 "write"
+            | "eprintfn", _ -> write 2 "writeLine"
+            | "eprintf", _ -> write 2 "write"
+            | "bprintf", [ builder ] -> andThen [ add builder ] unitValue
+            | "fprintf", [ writer ] -> append writer line
+            | "fprintfn", [ writer ] -> append writer (this.Joined [ line; ir.Literal "\n" ])
+            | "kfprintf", [ _; writer ] -> andThen [ append writer line ] (proceed unitValue)
+            | "kbprintf", [ _; builder ] -> andThen [ add builder ] (proceed unitValue)
+            | _ -> proceed line
+
+        ir.BindAll(
+            [ for e in targets -> this.Expr(notTail env, e) ],
+            fun kept ->
+                let rec literal (e: Expr) =
+                    match strip e with
+                    | Expr.Op(TOp.Coerce, _, [ inner ], _) -> literal inner
+                    | NewFormat parts
+                    | Expr.Op(TOp.ILCall _, _, parts, _) -> this.FormatParts parts
+                    | _ -> None
+
+                match literal format with
+                | Some(text, values) -> this.Printer(env, text, values, kept, [], this.TypeOf(env, format), consume, arguments, m)
+                // a format kept as a value: its printer is given what takes the line
+                | None ->
+                    let printer, result = formatTypes g (this.TypeOf(env, format))
+                    let consumer = mkFunTy g g.string_ty result
+
+                    ir.Bind(
+                        this.Expr(notTail env, format),
+                        fun value ->
+                            let make = mkFunTy g consumer printer
+                            let takes = this.Closure(g.string_ty, result, kept, consume)
+                            let made = this.Invoked(WExpr.StructGet(value, 1, layout.WType make), make, takes)
+                            this.ApplyClosure(env, made, printer, arguments)
+                    )
+        )
+
+    /// one call of a function value with an argument already computed
+    member private _.Invoked(closure: WExpr, ty: TType, argument: WExpr) : WExpr =
+        let domain, range = destFunTy g ty
+        let signature = layout.Signature(layout.WType domain, layout.WType range)
+        WExpr.ClosureApply(closure, [ argument ], signature.FuncType, signature.Base, 0, signature.Result)
+
+    /// the text of a literal format, and the values an interpolated string carries for its holes
+    member private this.FormatParts(parts: Expr list) : (string * Expr list) option =
+        match parts with
+        | [ Expr.Op(TOp.Tuple _, _, Expr.Const(Const.String text, _, _) :: rest, _) ]
+        | Expr.Const(Const.String text, _, _) :: rest ->
+            match List.map stripDebugPoints rest with
+            | Expr.Op(TOp.Array, _, values, _) :: _ -> Some(text, List.map this.Unboxed values)
+            | _ -> Some(text, [])
+        | _ -> None
+
+    /// The printer of a format: it takes `leading` values, then one for each hole, and hands the text to `consume`
+    /// with what is `kept` and the leading values.  `format` is the format's type
+    member private this.Printer
+        (
+            env: Env,
+            text: string,
+            interpolated: Expr list,
+            kept: WExpr list,
+            leading: TType list,
+            format: TType,
+            consume: WExpr list -> WExpr -> WExpr,
+            arguments: Expr list,
+            m: range
+        ) : WExpr =
+        let segments =
+            match Format.parse text with
+            | Some segments -> segments
+            | None -> unsupported m "the format \"%s\"" text
+
+        let printer = fst (formatTypes g format)
+        let given = interpolated |> List.map (fun e -> this.TypeOf(env, e))
+
+        ir.BindAll(
+            [ for e in interpolated -> this.Expr(notTail env, e) ],
+            fun values ->
+                let holes, result =
+                    if interpolated.IsEmpty then
+                        segments
+                        |> List.filter (fun s -> s.IsHole)
+                        |> List.mapFold (fun ty _ -> destFunTy g ty) printer
+                    else
+                        [], printer
+
+                let callee =
+                    {
+                        Prefix = kept @ values
+                        Groups = [ for ty in leading @ holes -> [ ty ] ]
+                        Result = result
+                        Invoke =
+                            fun _ all ->
+                                let kept, rest = List.splitAt kept.Length all
+                                let values, rest = List.splitAt given.Length rest
+                                let led, taken = List.splitAt leading.Length rest
+                                let values = List.zip (given @ holes) (values @ taken)
+                                consume (kept @ led) (this.Rendered(segments, values, m))
+                    }
+
+                this.Apply(env, callee, arguments)
+        )
+
+    /// A format that is not written where it is used: its text, and the printer it makes of what takes the line
+    member private this.FormatValue(env: Env, types: TType list, arguments: Expr list, m: range) : WExpr =
+        match this.FormatParts arguments with
+        | None -> unsupported m "a format that is not a literal"
+        | Some(text, values) ->
+            let format = TType_app(g.format_tcr, types, g.knownWithoutNull)
+            let printer, result = formatTypes g format
+            let consumer = mkFunTy g g.string_ty result
+
+            let make =
+                this.Printer(
+                    env,
+                    text,
+                    values,
+                    [],
+                    [ consumer ],
+                    format,
+                    (fun led line -> this.Invoked(led.Head, consumer, line)),
+                    [],
+                    m
+                )
+
+            ir.BindAll(
+                [ ir.Literal text; make ],
+                fun parts ->
+                    let ty = layout.TupleType(parts |> List.map exprWType)
+                    WExpr.StructNew(ty, parts, WType.Ref(ty, true))
             )
-        | _ ->
-            let consume (line: WExpr) =
-                match name with
-                | "sprintf" -> line
-                | "failwithf" -> ops.Raise(Kind.Failure, line)
-                | "printfn" -> this.Runtime("writeLine", [ i32 1; line ])
-                | "printf" -> this.Runtime("write", [ i32 1; line ])
-                | "eprintfn" -> this.Runtime("writeLine", [ i32 2; line ])
-                | _ -> this.Runtime("write", [ i32 2; line ])
-
-            this.Formatted(env, consume, List.head typeArguments, arguments, m)
 
     /// `open Checked`: what does not fit the type raises, as under .NET
     member private this.CheckedArithmetic(m: range, operator: string, shape: Shape, a: WExpr, b: WExpr) : WExpr =

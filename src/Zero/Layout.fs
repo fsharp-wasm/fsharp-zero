@@ -316,6 +316,10 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | true, shape -> shape
             // a span that can only be read and covers its whole array is that array; slices are not there yet
             | _ when fullName tcref = "System.ReadOnlySpan`1" -> Shape.Array args.Head
+            // a format kept as a value: its text, and the printer it makes of what takes the line
+            | _ when fullName tcref = "Microsoft.FSharp.Core.PrintfFormat`4" || fullName tcref = "Microsoft.FSharp.Core.PrintfFormat`5" ->
+                let printer, result = args[0], args[3]
+                Shape.Tuple [ g.string_ty; mkFunTy g (mkFunTy g g.string_ty result) printer ]
             | _ when tcref.IsUnionTycon -> Shape.Union(tcref, args)
             | _ when tcref.IsRecordTycon -> Shape.Record(tcref, args)
             | _ when tcref.IsFSharpException -> Shape.Exception
