@@ -1772,9 +1772,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 | TType_app(tcref, _, _) ->
                     let name = fullName tcref
 
+                    // the module of the type itself, then those of its relatives that are the same type here
                     libraryTypes
-                    |> List.tryPick (fun (dotnet, own, methods) ->
-                        if name = dotnet || name = "FSharp.Zero.Prelude." + own then Some methods else None)
+                    |> List.tryFind (fun (dotnet, own, _) -> name = dotnet || name = "FSharp.Zero.Prelude." + own)
+                    |> Option.map (fun (_, own, methods) ->
+                        methods :: [ for _, other, relative in libraryTypes do if other = own then relative ])
                 | _ -> None
             | _ -> None
 
@@ -1786,8 +1788,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 container = methods && name.StartsWith(prefix, StringComparison.Ordinal))
 
         // a method the receiver's type inherits is in the module of the type that declares it
-        receiver
-        |> Option.filter has
+        defaultArg receiver []
+        |> List.tryFind has
         |> Option.orElseWith (fun () -> ofName method.DeclaringTypeRef.FullName |> Option.filter has)
 
     /// A .NET method as the library's function `Name_signature`; the signature is .NET's declared one, so that the
@@ -2272,6 +2274,17 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         // an enum is its number, and a measure is nothing at run time
         | _, ("enum" | "EnumOfValue" | "EnumToValue"), [ value ] -> value
         | "LanguagePrimitives", _, [ value ] when name.EndsWith("WithMeasure", StringComparison.Ordinal) -> value
+        // the bytes of a primitive; a reference has the size of a pointer
+        | _, "sizeof", _ ->
+            let ty = typeArguments.Head
+
+            match layout.Shape ty with
+            | Shape.Int32(bits, _) -> i32 (max 1 (bits / 8))
+            | Shape.Int64 _
+            | Shape.Float64 -> i32 8
+            | Shape.Float32 -> i32 4
+            | _ when not (isStructTy g ty) -> i32 4
+            | _ -> unsupported m "the size of a struct"
         | _, "ref", [ value ] -> WExpr.StructNew(layout.RecordType(this.RefCell(result, m)), [ value ], resultType ())
         | _, ("incr" | "decr"), [ cell ] ->
             ir.Bind(
@@ -3921,6 +3934,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             let element = destArrayTy g types[0]
             this.Library("ArrayModule", "fill", [ element ], [ array; start; count; defaultOf (layout.WType element) ])
         | "System.Exception", "get_Message", [ exn ] -> WExpr.StructGet(exn, 1, stringType)
+        // a cause is computed and not kept: there is no `InnerException` to read it from
+        | _, ".ctor", [ message; cause ] when Kind.constructed.ContainsKey owner && not (isStringTy g types[1]) ->
+            andThen [ effect cause ] (newException (fst Kind.constructed[owner]) message)
         // of one string, these take the name of what is wrong and not the message
         | "System.ArgumentNullException", ".ctor", [ parameter ] ->
             newException Kind.ArgumentNull (this.AboutParameter(ir.Literal "Value cannot be null.", parameter))

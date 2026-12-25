@@ -67,13 +67,13 @@ A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<di
 **Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; events; a field or an array element passed as a `byref` to an F# function; two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
 a format string passed around as a value; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
 
-**Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; a rented array is a new one; `Dictionary` and hash codes are our own (order of enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
+**Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; an exception keeps no inner exception (and `InnerException` does not compile); a rented array is a new one; `Dictionary` and hash codes are our own (order of enumeration after removals may differ); letter case covers ASCII, Latin-1, Greek and Cyrillic; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
 
-Gates (2026-12-24, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
+Gates (2026-12-25, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 53 of 53 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 54 of 54 |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
@@ -97,8 +97,8 @@ Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`
 
 ### Towards compiling itself
 
-`fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`), 2026-12-24: the front end checks them,
-and the back end names 70 kinds of gaps at 75 places.
+`fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`): the front end checks them. The back end named
+70 kinds of gaps on 2026-12-24 and names 62 on 2026-12-25.
 
 - Most kinds are the platform under the compiler: byte streams, diagnostics and metrics, reflection, `DateTime`, `ConditionalWeakTable`, `WeakReference`, `ImmutableArray`.
 - In the language: `HashIdentity.Reference` (objects have no identity hash). The addresses the files take go to `Interlocked`, closed the same day.

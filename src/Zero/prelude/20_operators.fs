@@ -79,6 +79,11 @@ module FSharpFunc =
     let Adapt (f: 'a -> 'b) = f
 
 module IntrinsicFunctions =
+    let Dispose (resource: 'T) =
+        match box resource with
+        | :? System.IDisposable as resource -> resource.Dispose()
+        | _ -> ()
+
     /// `this` of an `as this` constructor, which must have been made
     let CheckThis (value: 'a) =
         match box value with

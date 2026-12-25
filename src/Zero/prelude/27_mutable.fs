@@ -377,6 +377,13 @@ module Dictionaries =
             Remove_x table key |> ignore
             true
 
+    let TryUpdate_xxx (table: Dictionary<'K, 'V>) (key: 'K) (value: 'V) (comparison: 'V) =
+        match find table key with
+        | i when i >= 0 && Unchecked.equals table.Slots.[i].Value comparison ->
+            set_Item_xx table key value
+            true
+        | _ -> false
+
     let get_IsEmpty_ (table: Dictionary<'K, 'V>) = table.Filled = table.Freed
 
     let Clear_ (table: Dictionary<'K, 'V>) =
