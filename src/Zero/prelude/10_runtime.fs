@@ -341,6 +341,26 @@ let bytesOf (value: int64) (count: int) : byte[] =
 
     bytes
 
+/// the number whose `count` low bytes start at `at`, least significant first
+let numberAt (bytes: byte[]) (at: int) (count: int) : int64 =
+    if at < 0 || at >= bytes.Length then
+        raise (
+            System.ArgumentOutOfRangeException(
+                "startIndex",
+                "Index was out of range. Must be non-negative and less than the size of the collection."
+            )
+        )
+
+    if count > bytes.Length - at then
+        invalidArg "value" "The array starting from the specified index is not long enough to read a value of the specified type."
+
+    let mutable value = 0L
+
+    for i in count - 1 .. -1 .. 0 do
+        value <- (value <<< 8) ||| int64 bytes.[at + i]
+
+    value
+
 /// as `BitConverter.ToString`: `0F-A0`
 let hexOfBytes (bytes: byte[]) : string =
     if bytes.Length = 0 then

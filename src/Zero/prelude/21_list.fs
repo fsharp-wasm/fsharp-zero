@@ -291,6 +291,20 @@ let truncate (count: int) (list: 'a list) =
 
     rev result
 
+/// `list.[first .. last]`: what of that range the list has
+let slice (list: 'a list) (first: int option) (last: int option) : 'a list =
+    let first = max 0 (defaultArg first 0)
+    let mutable rest = list
+    let mutable at = 0
+
+    while at < first && not rest.IsEmpty do
+        rest <- rest.Tail
+        at <- at + 1
+
+    match last with
+    | None -> rest
+    | Some last -> truncate (last - first + 1) rest
+
 let skip (count: int) (list: 'a list) =
     let mutable rest = list
 

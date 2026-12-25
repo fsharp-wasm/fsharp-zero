@@ -1097,6 +1097,15 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         match name, arguments with
         | _ when printers.Contains name -> this.Print(env, name, arguments, m)
         | "New", _ when container = "PrintfFormat" -> this.FormatValue(env, List.truncate 4 typeArguments, arguments, m)
+        | "GetSlice", list :: bounds when container = "FSharpList" ->
+            // the two bounds come as one tuple
+            let bounds =
+                match List.map stripDebugPoints bounds with
+                | [ Expr.Op(TOp.Tuple _, _, items, _) ] -> items
+                | bounds -> bounds
+
+            let values = [ for e in list :: bounds -> this.Expr(notTail env, e) ]
+            this.Library("ListModule", "slice", [ List.head typeArguments ], values)
         | "get_Empty", _ when container = "FSharpList" ->
             this.Library("ListModule", "empty", [ List.head typeArguments ], [])
         | "get_Value", format :: _ when container = "PrintfFormat" ->
@@ -2591,6 +2600,20 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             | _ -> unsupported m "the bytes of this type"
 
         this.Runtime("bytesOf", [ bits; i32 width ])
+
+    /// and back: the number of the type `ty` that starts at `at`
+    member private this.OfBytes(m: range, ty: TType, bytes: WExpr, at: WExpr) : WExpr =
+        let shape = layout.Shape ty
+        let number width = this.Runtime("numberAt", [ bytes; at; i32 width ])
+        let narrow target value = ops.Convert(m, target, Shape.Int64 false, value)
+
+        match shape with
+        | Shape.Int32(bits, _) -> narrow shape (number (max 1 (bits / 8)))
+        | Shape.Int64 _ -> number 8
+        | Shape.Float32 ->
+            WExpr.Unary(WUnaryOp.ReinterpretI32ToF32, narrow (Shape.Int32(32, true)) (number 4), WType.F32)
+        | Shape.Float64 -> WExpr.Unary(WUnaryOp.ReinterpretI64ToF64, number 8, WType.F64)
+        | _ -> unsupported m "a value of this type from bytes"
 
     /// `open Checked`: what does not fit the type raises, as under .NET
     member private this.CheckedArithmetic(m: range, operator: string, shape: Shape, a: WExpr, b: WExpr) : WExpr =
@@ -4120,6 +4143,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "System.BitConverter", "DoubleToInt64Bits", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretF64ToI64, x, WType.I64)
         | "System.BitConverter", "Int64BitsToDouble", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretI64ToF64, x, WType.F64)
         | "System.BitConverter", "GetBytes", [ x ] -> this.BytesOf(m, types[0], x)
+        | "System.BitConverter",
+          ("ToBoolean" | "ToChar" | "ToInt16" | "ToUInt16" | "ToInt32" | "ToUInt32" | "ToInt64" | "ToUInt64" | "ToSingle" | "ToDouble"),
+          [ bytes; at ] -> this.OfBytes(m, result, bytes, at)
         | "System.BitConverter", "ToString", [ bytes ] -> this.Runtime("hexOfBytes", [ bytes ])
         | "System.String", "get_Chars", [ text; index ] -> WExpr.ArrayGet(text, index, WType.I32)
         | "System.Array", "get_Length", [ array ] -> WExpr.ArrayLen array

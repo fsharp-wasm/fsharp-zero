@@ -76,4 +76,14 @@ let main _ =
     fprintfn IO.TextWriter.Null "%d" 1
     let frozen = readOnlyDict [ "a", 1; "b", 2 ]
     printfn "%d %d %d" frozen.Count frozen["b"] (List<int>.Empty.Length)
+
+    let data = [| 0x80uy; 0xffuy; 0x01uy; 0x02uy; 0x03uy; 0x04uy; 0x05uy; 0x06uy; 0x40uy |]
+    printfn "%d %d %d %d" (BitConverter.ToInt16(data, 0)) (BitConverter.ToUInt16(data, 0)) (BitConverter.ToInt32(data, 1)) (BitConverter.ToUInt32(data, 0))
+    printfn "%d %d" (BitConverter.ToInt64(data, 1)) (BitConverter.ToUInt64(data, 0))
+    printfn "%b %c %g %g" (BitConverter.ToBoolean(data, 2)) (BitConverter.ToChar(data, 2)) (BitConverter.ToSingle(data, 5)) (BitConverter.ToDouble(data, 1))
+    attempt (fun () -> BitConverter.ToInt32(data, 7) |> ignore)
+    attempt (fun () -> BitConverter.ToInt32(data, 9) |> ignore)
+
+    let items = [ 1; 2; 3; 4; 5 ]
+    printfn "%A %A %A %A %A" items[1..3] items[..0] items[3..] items[4..2] items[-2..10]
     0

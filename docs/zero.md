@@ -98,7 +98,7 @@ Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`
 ### Towards compiling itself
 
 `tests/zero/self.sh` asks `fsz check` about everything fsz is made of: the compiler without the interactive shell, the IR of `fsharp-wasm` and `src/Zero`. 2026-12-25, 403 files: the front end checks them all,
-and the back end names 239 kinds of gaps at 365 places (344 at 748 that morning, before values of signature files were found under any spelling of their types, structs with a constructor were laid out and formats could be
+and the back end names 235 kinds of gaps at 353 places (344 at 748 that morning, before values of signature files were found under any spelling of their types, structs with a constructor were laid out and formats could be
 values). The most frequent: `typeof` and `%A` of a function (20 each), events (13) and spans (15). The diagnostic texts of `FSStrings.resx` are still read by reflection (`Utilities/sr.fs`) and need
 a form without it.
 
