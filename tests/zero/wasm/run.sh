@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Differential test of fsz: every case runs on .NET and as WebAssembly GC, and stdout and the exit code must agree.
-# A case is a file, a directory of files compiled in the order of their names, or a project file.
+# A case is a file, a directory of files compiled in the order of their names (signatures ahead), or a project file.
 # A file of `rejected/` must not build; its first line says what fsz has to report.
 #
 #   tests/zero/wasm/run.sh [case]...      needs ./build/build.sh -c Release once, Node 22+, and Wasmtime if on PATH
@@ -51,7 +51,8 @@ for case in "${cases[@]}"; do
     name=$(basename "$case")
     name=${name%.fs} name=${name%.fsproj}
     sources=("$case")
-    [ -d "$case" ] && sources=("$case"/*.fs)
+    # a directory: its files in the order of their names, each after its signature
+    [ -d "$case" ] && { sources=(); for f in "$case"/*.fs; do [ -f "${f}i" ] && sources+=("${f}i"); sources+=("$f"); done; }
     [[ $case == *.fsproj ]] && mapfile -t sources < <(project_sources "$case")
     problem=
 
