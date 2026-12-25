@@ -550,6 +550,8 @@ module ExtraTopLevelOperators =
 
         table
 
+    let readOnlyDict (entries: Sequence<'K * 'V>) : Dictionary<'K, 'V> = dict entries
+
 module LanguagePrimitives =
     let PhysicalEquality (a: 'T) (b: 'T) = System.Object.ReferenceEquals(box a, box b)
 

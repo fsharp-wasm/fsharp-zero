@@ -329,3 +329,31 @@ let hashString (text: string) : int =
             h <- (h ^^^ int text.[i]) * 16777619
 
     h
+
+// ── bytes ────────────────────────────────────────────────────────────────────
+
+/// the `count` low bytes of a number, least significant first
+let bytesOf (value: int64) (count: int) : byte[] =
+    let bytes = Array.zeroCreate<byte> count
+
+    for i in 0 .. count - 1 do
+        bytes.[i] <- byte (value >>> (8 * i))
+
+    bytes
+
+/// as `BitConverter.ToString`: `0F-A0`
+let hexOfBytes (bytes: byte[]) : string =
+    if bytes.Length = 0 then
+        ""
+    else
+        let digit (n: int) = char (if n < 10 then 48 + n else 55 + n)
+        let chars = Array.zeroCreate<char> (3 * bytes.Length - 1)
+
+        for i in 0 .. bytes.Length - 1 do
+            chars.[3 * i] <- digit (int bytes.[i] >>> 4)
+            chars.[3 * i + 1] <- digit (int bytes.[i] &&& 15)
+
+            if i < bytes.Length - 1 then
+                chars.[3 * i + 2] <- '-'
+
+        Wasm.asString chars

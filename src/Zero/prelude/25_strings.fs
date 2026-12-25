@@ -172,6 +172,31 @@ module Strings =
         else
             text
 
+    let private foldedOrNull (comparison: System.StringComparison) (text: string) =
+        if isNull text then text else folded comparison text
+
+    let Compare_ssx (first: string) (second: string) (comparison: System.StringComparison) =
+        Runtime.compareStrings (foldedOrNull comparison first) (foldedOrNull comparison second)
+
+    /// `count` characters of each, or what is left of it
+    let Compare_sisiix (first: string) (at: int) (second: string) (from: int) (count: int) (comparison: System.StringComparison) =
+        let part (text: string) (start: int) =
+            Substring_ii text start (min count (text.Length - start))
+
+        Compare_ssx (part first at) (part second from) comparison
+
+    let Equals_s (first: string) (second: string) = first = second
+    let Equals_ss (first: string) (second: string) = first = second
+
+    let Equals_sx (first: string) (second: string) (comparison: System.StringComparison) =
+        Compare_ssx first second comparison = 0
+
+    let Equals_ssx (first: string) (second: string) (comparison: System.StringComparison) =
+        Compare_ssx first second comparison = 0
+
+    // .NET's number differs from run to run, so no program depends on it
+    let GetHashCode_ (text: string) = Runtime.hashString text
+
     let StartsWith_sx (text: string) (part: string) (comparison: System.StringComparison) =
         StartsWith_s (folded comparison text) (folded comparison part)
 

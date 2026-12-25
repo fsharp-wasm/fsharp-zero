@@ -25,6 +25,9 @@ module TextWriters =
           Contents = contents
           Open = true }
 
+    /// `TextWriter.Null`: takes everything and keeps nothing
+    let Null_ () : TextWriter = make ignore ignore (fun () -> "")
+
     /// what `Write` and `WriteLine` come to
     let append (writer: TextWriter) (text: string) : unit =
         if writer.Open then

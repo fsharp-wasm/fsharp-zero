@@ -1097,6 +1097,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         match name, arguments with
         | _ when printers.Contains name -> this.Print(env, name, arguments, m)
         | "New", _ when container = "PrintfFormat" -> this.FormatValue(env, List.truncate 4 typeArguments, arguments, m)
+        | "get_Empty", _ when container = "FSharpList" ->
+            this.Library("ListModule", "empty", [ List.head typeArguments ], [])
         | "get_Value", format :: _ when container = "PrintfFormat" ->
             WExpr.StructGet(this.Expr(notTail env, format), 0, layout.WType g.string_ty)
         // `[ a .. b ]` and `[| a .. b |]` are filled directly instead of through a sequence
@@ -2574,6 +2576,22 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     WExpr.StructNew(ty, parts, WType.Ref(ty, true))
             )
 
+    /// the bytes of a number, as `BitConverter.GetBytes` gives them on the little-endian machines .NET runs on
+    member private this.BytesOf(m: range, ty: TType, value: WExpr) : WExpr =
+        let shape = layout.Shape ty
+
+        let width, bits =
+            match shape with
+            | Shape.Int32(bits, _) -> max 1 (bits / 8), ops.Convert(m, Shape.Int64 false, shape, value)
+            | Shape.Int64 _ -> 8, value
+            | Shape.Float32 ->
+                let raw = WExpr.Unary(WUnaryOp.ReinterpretF32ToI32, value, WType.I32)
+                4, ops.Convert(m, Shape.Int64 false, Shape.Int32(32, false), raw)
+            | Shape.Float64 -> 8, WExpr.Unary(WUnaryOp.ReinterpretF64ToI64, value, WType.I64)
+            | _ -> unsupported m "the bytes of this type"
+
+        this.Runtime("bytesOf", [ bits; i32 width ])
+
     /// `open Checked`: what does not fit the type raises, as under .NET
     member private this.CheckedArithmetic(m: range, operator: string, shape: Shape, a: WExpr, b: WExpr) : WExpr =
         let signed, bits =
@@ -3719,6 +3737,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     | _ -> '/' // the directory separators, and the one after a volume
 
                 (i32 (int value), returns.Head) :: stack
+            | I_ldsfld(_, field), _ when field.DeclaringTypeRef.FullName = "System.IO.TextWriter" && field.Name = "Null" ->
+                (this.Library("TextWriters", "Null_", [], [ unitValue ]), returns.Head) :: stack
             | I_ldsfld(_, field), _ when field.DeclaringTypeRef.FullName = "System.String" && field.Name = "Empty" ->
                 (ir.Literal "", returns.Head) :: stack
             | AI_nop, _ -> stack
@@ -4099,6 +4119,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "System.BitConverter", "Int32BitsToSingle", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretI32ToF32, x, WType.F32)
         | "System.BitConverter", "DoubleToInt64Bits", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretF64ToI64, x, WType.I64)
         | "System.BitConverter", "Int64BitsToDouble", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretI64ToF64, x, WType.F64)
+        | "System.BitConverter", "GetBytes", [ x ] -> this.BytesOf(m, types[0], x)
+        | "System.BitConverter", "ToString", [ bytes ] -> this.Runtime("hexOfBytes", [ bytes ])
         | "System.String", "get_Chars", [ text; index ] -> WExpr.ArrayGet(text, index, WType.I32)
         | "System.Array", "get_Length", [ array ] -> WExpr.ArrayLen array
         // `list.AddRange array` takes the array as a span since .NET 9

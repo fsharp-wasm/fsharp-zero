@@ -54,4 +54,26 @@ let main _ =
 
     LanguagePrimitives.IntrinsicFunctions.Dispose(new Resource("first"))
     LanguagePrimitives.IntrinsicFunctions.Dispose(Unchecked.defaultof<Resource>)
+
+    let sign (n: int) = compare n 0
+    let ignoreCase = StringComparison.OrdinalIgnoreCase
+    printfn "%d %d %d" (sign (String.Compare("abc", "ABC", ignoreCase))) (sign (String.Compare("abc", "abd", StringComparison.Ordinal))) (sign (String.Compare(null, "a", ignoreCase)))
+    printfn "%d %d" (String.Compare("op_Add", 3, "Add", 0, 3, StringComparison.Ordinal)) (sign (String.Compare("ab", 1, "a", 0, 5, StringComparison.Ordinal)))
+    printfn "%b %b %b %b" (String.Equals("a", "A", ignoreCase)) ("a".Equals("A", ignoreCase)) ("a".Equals("a")) (String.Equals("a", "b"))
+    printfn "%b" ("word".GetHashCode() = String('w', 1).GetHashCode() + ("word".GetHashCode() - "w".GetHashCode()))
+
+    for bytes in
+        [ BitConverter.GetBytes 0x01020304
+          BitConverter.GetBytes -2L
+          BitConverter.GetBytes 'A'
+          BitConverter.GetBytes true
+          BitConverter.GetBytes 513us
+          BitConverter.GetBytes 1.5
+          BitConverter.GetBytes -2.5f ] do
+        printfn "%s" (BitConverter.ToString bytes)
+
+    IO.TextWriter.Null.WriteLine "nowhere"
+    fprintfn IO.TextWriter.Null "%d" 1
+    let frozen = readOnlyDict [ "a", 1; "b", 2 ]
+    printfn "%d %d %d" frozen.Count frozen["b"] (List<int>.Empty.Length)
     0
