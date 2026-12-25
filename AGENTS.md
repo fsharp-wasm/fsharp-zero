@@ -8,6 +8,8 @@ How we work is written down once, in the compiler repository: **https://github.c
 - Do not write it twice: look for what exists first. What a compiled program gets is in `fsharp-wasm-core`, for both compilers; `src/Zero/prelude/` holds what is close to the machine and what differs between the front ends ([docs/zero.md](docs/zero.md), "One base library").
 - Claims are measured and dated; answers to the maintainer are in German; code, comments and commits in English.
 - Nothing outward-facing (deploy, release, pull request, issue) without his go.
+- Order of the work (the maintainer, 2026-12-25): self-compilation first (`tests/zero/self.sh` counts what is missing), then the Lean features, which he would rather see sooner than later.
+- Every report to him ends with a reminder that the design of our own garbage collector for native output is still his to give, until it is here (2026-12-25).
 
 This repository: **fsharp-zero**, an F#-compatible compiler without C# and without .NET, with WebAssembly GC and native ahead-of-time output, and Lean features. It started from the `develop` branch of
 [fsharp-wasm/fsharp](https://github.com/fsharp-wasm/fsharp), our fork of [dotnet/fsharp](https://github.com/dotnet/fsharp). Goal, measured state and plan: [docs/zero.md](docs/zero.md).

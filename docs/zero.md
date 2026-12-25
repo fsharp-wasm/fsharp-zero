@@ -97,6 +97,9 @@ Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`
 
 ### Towards compiling itself
 
+`tests/zero/self.sh` asks `fsz check` about everything fsz is made of: the compiler without the interactive shell, the IR of `fsharp-wasm` and `src/Zero`. 2026-12-25, 403 files: the front end checks them all,
+and the back end names 344 kinds of gaps at 748 places. The most frequent: format strings passed around as values (183 places), the address of a field (about 100), functions of signature files not found.
+
 `fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`): the front end checks them. The back end named
 70 kinds of gaps on 2026-12-24 and names 62 on 2026-12-25.
 
