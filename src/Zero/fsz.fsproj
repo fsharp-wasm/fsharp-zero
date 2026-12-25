@@ -39,6 +39,9 @@
     <Compile Include="Printer.fs" />
     <Compile Include="Domain.fs" />
     <Compile Include="Comptime.fs" />
+    <Compile Include="Symbols.fs" />
+    <Compile Include="Prover.fs" />
+    <Compile Include="Contracts.fs" />
     <Compile Include="Compile.fs" />
     <Compile Include="Frontend.fs" />
     <Compile Include="Engine.fs" />

@@ -87,9 +87,61 @@ let crc = Array.init 256 crcOfByte
 
 Tests: `tests/zero/wasm/cases/comptime.fs`, `tests/zero/wasm/rejected/comptime-*.fs`.
 
+## Contracts: refinements of values (implemented, 2026-12-25)
+
+```fsharp
+namespace FSharp.Zero
+
+module Contracts =                              // declared by the program, as the attributes are
+    let requires (condition: bool) =
+        if not condition then invalidArg "condition" "a requirement does not hold"
+
+    let ensures (property: 'a -> bool) (result: 'a) =
+        if not (property result) then invalidOp "a promise does not hold"
+        result
+
+    let check (condition: bool) =
+        if not condition then invalidOp "a check does not hold"
+```
+
+```fsharp
+open FSharp.Zero.Contracts
+
+let get (items: int[]) (i: int) =
+    requires (0 <= i && i < items.Length)       // every caller has to prove this
+    items[i]
+
+let middle (low: int) (high: int) =
+    requires (0 <= low && low < high)
+    low + (high - low) / 2 |> ensures (fun m -> low <= m && m < high)
+
+let zeros (n: int) =                            // a vector that knows its length
+    requires (n >= 0)
+    Array.zeroCreate<int> n |> ensures (fun made -> made.Length = n)
+```
+
+The three are ordinary functions: any F# compiler type-checks them and tests them as the program runs. `fsz build` and `fsz check` in addition **prove** every `requires` at every call and every `ensures`
+where it is written, and fail otherwise:
+
+```
+contract-off-by-one.fs(29,30): error: cannot prove `0 <= i && i < items.Length`, which `get` requires
+```
+
+- **Known** at a point: the conditions of the branches taken to it (`if`, `match` on constants, what a raising branch has ruled out), the definitions of values, the requirements of the function around it, the promises of what was called,
+  `check` (which is tested when the program runs and known after it), the index of a `for`, the condition of a `while`, the lengths of arrays, strings and lists (also through `Array.zeroCreate`, `create`, `init`, `map`, `rev`, `sort`, `copy`, `append`, `sub`),
+  the immutable fields of records and tuples.
+- **Not known:** what can change (a `mutable` value or field, a `ref`, a `byref`) is anything at each read; what a constructor puts into the fields of a class; the elements of an array; what a loop leaves behind.
+- **Arithmetic is .NET's.** `+`, `-`, `*` by a constant count as those of the integers only where the result is proven to fit the type. So `(low + high) / 2` is rejected: the sum of two indices can be negative.
+  `/` and `%` are followed for a positive constant; products of two unknowns not at all. `int`, `byte`, `char` and the other types up to 32 bits are followed, `int64` only in comparisons.
+- **The prover** (`src/Zero/Prover.fs`, linear arithmetic by Fourier–Motzkin elimination) needs no external solver. It can fail to prove what is true; it is meant never to prove what is false. There is no independent check of it.
+- **A function with a contract is called by name, with all its arguments.** It cannot be passed on as a value, and a member that is called through its slot (an override, an interface's) can have none: the caller would not know which body runs.
+- The tests stay in the program: proofs are not yet erased. Cost and size of that were not measured.
+
+Tests: `tests/zero/wasm/cases/contracts.fs` (proven, and the same output as .NET), `tests/zero/wasm/rejected/contract-*.fs` (off by one, the overflow of a sum, a mutable index, a broken promise, a function passed on, an override).
+
 ## Next, in this order
 
-1. **Refinement and indexed types**: a vector that knows its length.
+1. **Indexed types**: the length as part of the type (`Vector<n>`), and contracts on data (a record whose fields satisfy a condition).
 2. **Dependent functions** with proofs that are erased. This is not an extension of F#'s inference: a small kernel checks an elaborated core for the dependent fragment, and what it accepts is erased
    to the ordinary typed tree. F# code is inferred as today.
 3. **Type classes** by dictionary passing, and a stronger **do-notation**.

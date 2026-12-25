@@ -100,11 +100,22 @@ let private evaluate (program: Frontend.Checked) : int64 array option =
     | Ok _ -> failed "a Comptime value could not be computed"
     | Error reason -> failed $"the Comptime values cannot be computed: {reason}"
 
+/// proves the contracts of the program's own files, and reports what it cannot
+let private proven (program: Frontend.Checked) =
+    let own = [ for file, isLibrary in program.Files do if not isLibrary then file ]
+    let failures = Contracts.verify program.Globals own
+
+    for m, message in failures do
+        eprintfn "%s(%d,%d): error: %s" m.FileName m.StartLine (m.StartColumn + 1) message
+
+    failures.IsEmpty
+
 let private build (options: Options) =
     match Frontend.check options.Sources with
     | Error errors ->
         errors |> List.iter (eprintfn "%O")
         1
+    | Ok program when not (proven program) -> 1
     | Ok program ->
         try
             let compiler, complete = compile program Compile.Start.Program None
@@ -150,6 +161,7 @@ let private check (sources: string list) =
         errors |> List.iter (eprintfn "%O")
         1
     | Ok checkedProgram ->
+        let proven = proven checkedProgram
         let found = ResizeArray<string * range>()
         let survey range what = found.Add((what, range))
 
@@ -163,7 +175,7 @@ let private check (sources: string list) =
             let _, first = Seq.head places
             printfn "%4d  %s  (%s:%d)" (Seq.length places) what (Path.GetFileName first.FileName) first.StartLine
 
-        if found.Count = 0 then 0 else 1
+        if found.Count = 0 && proven then 0 else 1
 
 let private dump (sources: string list) =
     let rec contents definitions =

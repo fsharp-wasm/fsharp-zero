@@ -62,7 +62,7 @@ exceptions, `use`; `List`, `Array`, `Seq`, `Map` and `Set` (those of `fsharp-was
 number parsing (with `NumberStyles` for white space, sign, point, exponent and group separators), `System.Math` and `MathF`; `static let` (also in generic types), `byref`, comparers, enumerators by hand, the program's own sequence types, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members, among them those with a constructor; `async`; several files with their signature files.
 Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), environment variables, the arguments of `main`, `ConcurrentDictionary`, `ArrayPool`, `CancellationToken.None`, `Interlocked` and `Volatile` (on a local, module value, field, static field, `ref` or array element), `File` and `Directory` over WASI with .NET's exceptions, `TextWriter` and `TextReader` (console, standard input, strings, files; not yet byte streams), and composite formats (`{0,-6:F2}`, a literal only).
 `fsz run [--dir <directory>]... <app.wasm> [argument]...` gives a program its working directory and what `--dir` names, nothing else; under Node the host script checks this, which is no boundary for untrusted code (Wasmtime is).
-A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<directory>` for the same. Of the Lean features: `[<Guard>]` and `[<Comptime>]` ([lean.md](lean.md)).
+A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<directory>` for the same. Of the Lean features: `[<Guard>]`, `[<Comptime>]` and contracts, `requires` and `ensures` proven when the program is built ([lean.md](lean.md)).
 
 **Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; events; a field or an array element passed as a `byref` to an F# function; two-dimensional arrays; `decimal`, dates and times; reflection (`GetType`);
 a format that is put together at run time; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
@@ -73,7 +73,7 @@ Gates (2026-12-25, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 56 of 56 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 63 of 63 |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
@@ -97,7 +97,7 @@ Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`
 
 ### Towards compiling itself
 
-`tests/zero/self.sh` asks `fsz check` about everything fsz is made of: the compiler without the interactive shell, the IR of `fsharp-wasm` and `src/Zero`. 2026-12-25, 403 files: the front end checks them all,
+`tests/zero/self.sh` asks `fsz check` about everything fsz is made of: the compiler without the interactive shell, the IR of `fsharp-wasm` and `src/Zero`. 2026-12-25, 406 files: the front end checks them all,
 and the back end names 235 kinds of gaps at 353 places (344 at 748 that morning, before values of signature files were found under any spelling of their types, structs with a constructor were laid out and formats could be
 values). The most frequent: `typeof` and `%A` of a function (20 each), events (13) and spans (15). The diagnostic texts of `FSStrings.resx` are still read by reflection (`Utilities/sr.fs`) and need
 a form without it.
