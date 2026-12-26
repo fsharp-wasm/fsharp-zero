@@ -134,3 +134,11 @@ let parseComposite (format: string) : (Segment list * int list) option =
         Some(List.ofSeq segments, List.ofSeq indices)
     else
         None
+
+/// the hole each argument of a printer goes to, in order: `%a` takes two, a function and the value it writes
+let taken (segments: Segment list) : Hole list =
+    segments
+    |> List.collect (function
+        | Hole hole when hole.Kind = 'a' -> [ hole; hole ]
+        | Hole hole -> [ hole ]
+        | Text _ -> [])

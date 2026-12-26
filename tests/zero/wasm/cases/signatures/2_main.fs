@@ -15,4 +15,9 @@ let main _ =
     table["k"] <- 1
     printfn "%d %d" (Shapes.count table) (Shapes.fallback ValueNone)
     printfn "%s" (Shapes.Nested.twice b)
+
+    for x in Shapes.bag [ 1; 2 ] do
+        printf "%d;" x
+
+    printfn " %d" (Seq.sum (Shapes.bag [ 3; 4 ]))
     0

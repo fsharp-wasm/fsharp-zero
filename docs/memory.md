@@ -66,7 +66,7 @@ It is off by default: if the prover is wrong, a checked program stops, and an un
 `ENGINES=native tests/zero/wasm/run.sh tests/zero/wasm/cases/*` compares each program with .NET and counts what is left at its end; with `FSZ_RC_CHECK=1` every cell comes from `malloc` and the program runs under
 valgrind, so that a use after a free fails the case. `FSZ_RC_STATS=1 ./app` prints what a program allocated, freed and left.
 
-2026-12-26: 79 of 81 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects, except `events`, which builds a cycle on purpose. The other two need files.
+2026-12-26: 68 of 70 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects, except `events` and `rec-values`, which build cycles. The other two need files.
 A case that begins with `// native: reuses` also fails when no cell was reused ([reuse.fs](../tests/zero/wasm/cases/reuse.fs)).
 `// native: checked f` and `unchecked g` say whether a function still tests its indices ([proofs.fs](../tests/zero/wasm/cases/proofs.fs)). Of the `[<InPlace>]` promise: a loop through marked functions allocated 1 193 cells
 in 10 rounds and 1 193 in 10 000.
@@ -87,7 +87,7 @@ In the WebAssembly module a function that calls itself in tail position is a loo
 
 ## Limits
 
-- **Cycles are not collected.** A mutable record, array or closure that reaches itself is never freed. A program without such a structure frees everything. A handler that refers to its own event is such a cycle (12 cells in `cases/events.fs`).
+- **Cycles are not collected.** A mutable record, array or closure that reaches itself is never freed. A program without such a structure frees everything. A handler that refers to its own event is such a cycle (12 cells in `cases/events.fs`), and so is a value of a `let rec` that reaches itself (17 cells in `cases/rec-values.fs`).
 - **The host**: standard input and output, arguments and the environment are there. Files are not: `fsz build --native` names what is missing.
 - **One thread**; the counts are not atomic.
 - Recursion that is not in tail position is bounded by the native stack.

@@ -19,5 +19,13 @@ val count: Table<'T> -> int
 
 val fallback: int voption -> int
 
+/// a class that the signature says no more of than its interfaces
+[<Sealed>]
+type Bag<'T> =
+    interface System.Collections.Generic.IEnumerable<'T>
+    interface System.Collections.IEnumerable
+
+val bag: 'T list -> Bag<'T>
+
 module Nested =
     val twice: Ref -> string
