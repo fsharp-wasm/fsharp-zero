@@ -29,6 +29,7 @@ declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 @heap.left = internal global i64 0
 @rc.allocations = internal global i64 0
 @rc.frees = internal global i64 0
+@rc.reuses = internal global i64 0
 
 define internal fastcc noalias ptr @heap_alloc(i64 %size) {
   %count = load i64, ptr @rc.allocations
@@ -80,6 +81,25 @@ take:
 oom:
   call void @rt_trap(ptr @.oom)
   unreachable
+}
+
+; a cell was built into where another was taken apart
+define internal void @rc_reused() alwaysinline {
+  %count = load i64, ptr @rc.reuses
+  %more = add i64 %count, 1
+  store i64 %more, ptr @rc.reuses
+  ret void
+}
+
+; a cell that was kept for reuse and not needed
+define internal void @rc_discard(ptr %p, i64 %size) {
+  %none = icmp eq ptr %p, null
+  br i1 %none, label %done, label %give
+give:
+  call fastcc void @heap_free(ptr %p, i64 %size)
+  br label %done
+done:
+  ret void
 }
 
 define internal fastcc void @heap_free(ptr %p, i64 %size) {
@@ -258,7 +278,7 @@ define internal ptr @mem_at(i32 %address) alwaysinline {
 ; ── WASI preview 1 ──────────────────────────────────────────────────────────────────────────────────────────────────
 
 @.stats.name = private unnamed_addr constant [13 x i8] c"FSZ_RC_STATS\00"
-@.stats = private unnamed_addr constant [43 x i8] c"rc: %lld allocated, %lld freed, %lld live\0A\00"
+@.stats = private unnamed_addr constant [56 x i8] c"rc: %lld allocated, %lld reused, %lld freed, %lld live\0A\00"
 @argc = internal global i32 0
 @argv = internal global ptr null
 
@@ -270,8 +290,9 @@ define internal void @rc_report() {
 report:
   %a = load i64, ptr @rc.allocations
   %f = load i64, ptr @rc.frees
+  %u = load i64, ptr @rc.reuses
   %live = sub i64 %a, %f
-  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @.stats, i64 %a, i64 %f, i64 %live)
+  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @.stats, i64 %a, i64 %u, i64 %f, i64 %live)
   br label %done
 done:
   ret void

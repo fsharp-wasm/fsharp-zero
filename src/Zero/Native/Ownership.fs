@@ -35,13 +35,29 @@ let mutables (body: WExpr) : HashSet<string> =
             body
     )
 
-/// `body` with every last use of a local that `managed` accepts wrapped in a `Move`
-let mark (managed: WType -> bool) (body: WExpr) : WExpr =
+/// the local under any casts: looking at a value through them is looking at the local
+let rec private under (e: WExpr) =
+    match e with
+    | WExpr.LocalGet(name, ty) -> ValueSome struct (name, ty)
+    | WExpr.Cast(inner, _) -> under inner
+    | _ -> ValueNone
+
+let rec private taken (e: WExpr) =
+    match e with
+    | WExpr.Cast(inner, ty) -> WExpr.Cast(taken inner, ty)
+    | _ -> WExpr.Call(Move, [ e ], exprWType e)
+
+/// `body` with every last use of a local that `managed` accepts wrapped in a `Move`.  What is `borrowed` is never
+/// taken, and an argument that a function is only `lent` is looked at like the object of a field
+let mark (managed: WType -> bool) (borrowed: HashSet<string>) (lends: string -> bool[] voption) (body: WExpr) : WExpr =
     let mutables = mutables body
     let joins = Dictionary<string, Set<string>>()
+    // the mutables whose next value is being computed: the old one can be given away for it
+    let retaken = HashSet<string>()
+    let mutable guarded = 0
 
     let movable name ty =
-        managed ty && not (mutables.Contains name)
+        managed ty && not (borrowed.Contains name) && (not (mutables.Contains name) || retaken.Contains name)
 
     let rec walk (live: Set<string>) (e: WExpr) : WExpr * Set<string> =
         match e with
@@ -59,11 +75,16 @@ let mark (managed: WType -> bool) (body: WExpr) : WExpr =
         | WExpr.Nop
         | WExpr.MemorySize -> e, live
         | WExpr.GlobalSet(name, value) -> one live value (fun v -> WExpr.GlobalSet(name, v))
+        // `x <- f x` gives `x` to `f`.  Not under a `try`: the handler could read what is then gone
+        | WExpr.Assign(name, value) when guarded = 0 && retaken.Add name ->
+            let value, before = walk (live.Remove name) value
+            retaken.Remove name |> ignore
+            WExpr.Assign(name, value), before
         | WExpr.Assign(name, value) -> one live value (fun v -> WExpr.Assign(name, v))
         | WExpr.Let(name, value, body) -> binding live name value body (fun v b -> WExpr.Let(name, v, b))
         | WExpr.LetMut(name, value, body) -> binding live name value body (fun v b -> WExpr.LetMut(name, v, b))
-        | WExpr.Call(func, args, ty) -> many live args (fun a -> WExpr.Call(func, a, ty))
-        | WExpr.TailCall(func, args, ty) -> many live args (fun a -> WExpr.TailCall(func, a, ty))
+        | WExpr.Call(func, args, ty) -> passing live func args (fun a -> WExpr.Call(func, a, ty))
+        | WExpr.TailCall(func, args, ty) -> passing live func args (fun a -> WExpr.TailCall(func, a, ty))
         // the code pointer is read before the arguments are taken
         | WExpr.CallRef(ft, args, code, ty) -> calling live code args (fun c a -> WExpr.CallRef(ft, a, c, ty))
         | WExpr.ReturnCallRef(ft, args, code, ty) -> calling live code args (fun c a -> WExpr.ReturnCallRef(ft, a, c, ty))
@@ -157,7 +178,9 @@ let mark (managed: WType -> bool) (body: WExpr) : WExpr =
                     Some(name, handler), used
                 | None -> None, live
 
+            guarded <- guarded + 1
             let body, before = walk (Set.union live inHandler) body
+            guarded <- guarded - 1
             WExpr.TryCatch(body, handler, final, ty), Set.union before inHandler
         | WExpr.Throw value -> one live value WExpr.Throw
         | WExpr.MemLoad(kind, offset, address) -> one live address (fun a -> WExpr.MemLoad(kind, offset, a))
@@ -206,6 +229,19 @@ let mark (managed: WType -> bool) (body: WExpr) : WExpr =
         let value, before = walk (inBody.Remove name) value
         make value body, before
 
+    /// the arguments of a direct call: some are lent, the others given
+    and passing (live: Set<string>) (func: string) (args: WExpr list) (make: WExpr list -> WExpr) : WExpr * Set<string> =
+        match lends func with
+        | ValueSome mask when Array.contains true mask ->
+            let lent, given = args |> List.indexed |> List.partition (fun (i, _) -> mask[i])
+
+            borrowing live (List.map snd lent) (List.map snd given) (fun looked taken ->
+                let all = Array.zeroCreate args.Length
+                List.iter2 (fun (i, _) a -> all[i] <- a) lent looked
+                List.iter2 (fun (i, _) a -> all[i] <- a) given taken
+                make (List.ofArray all))
+        | _ -> many live args make
+
     /// `targets` are only looked into, and are read before the `rest`: the last use of one gives it up after the
     /// operation, so none of the others may take it before
     and borrowing
@@ -222,16 +258,16 @@ let mark (managed: WType -> bool) (body: WExpr) : WExpr =
         let targets, before =
             List.foldBack
                 (fun target (done', after) ->
-                    match target with
-                    | WExpr.LocalGet(name, ty) ->
+                    match under target with
+                    | ValueSome(struct (name, ty)) ->
                         let target =
                             if movable name ty && not (live.Contains name) && given.Add name then
-                                WExpr.Call(Move, [ target ], ty)
+                                taken target
                             else
                                 target
 
                         target :: done', Set.add name after
-                    | _ ->
+                    | ValueNone ->
                         let target, before = walk after target
                         target :: done', before)
                 targets

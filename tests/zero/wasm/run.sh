@@ -91,6 +91,11 @@ $(head -3 "$out/$name.fsz")"
                 (fresh "$name" && FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" "${arguments[@]}" <"$out/stdin" >"$out/$name.$engine" 2>"$out/$name.$engine.err")
             fi
             actual=$?
+            # a case that says `// native: reuses` has to build into cells it took apart
+            if [ $engine = native ] && grep -q '^// native: reuses' "$case" && ! grep -q ' [1-9][0-9]* reused' "$out/$name.native.err"; then
+                problem="native: no cell was reused"
+                break
+            fi
             if [ $actual -ne $expected ] || ! cmp -s "$out/$name.net" "$out/$name.$engine"; then
                 problem="$engine: exit $actual (.NET $expected)
 $(diff "$out/$name.net" "$out/$name.$engine" | head -8)

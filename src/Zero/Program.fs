@@ -134,7 +134,7 @@ let private build (options: Options) =
             match complete with
             | Some complete when not compiler.HasGuards || guard program ->
                 if options.Native then
-                    Native.build options.Output complete
+                    Native.build options.Output compiler.GrowsOnly complete
                 else
                     write options.Output complete
 

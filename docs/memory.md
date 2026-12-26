@@ -6,7 +6,12 @@ is LLVM IR, ours included ([runtime.ll](../src/Zero/Native/runtime.ll)), and `cl
 ## The model
 
 - **Every slot owns what it holds** (local, temporary, field, element, global). Reading it for someone else takes a reference; **the last use takes over** the one that is there ([Ownership.fs](../src/Zero/Native/Ownership.fs)).
-  A read that only looks into an object (a field, an element, a type test) counts nothing.
+  A read that only looks into an object (a field, an element, a type test) counts nothing. `x <- f x` gives `x` to `f` (not under a `try`, whose handler could read it).
+- **Borrowing, inferred** ([Borrow.fs](../src/Zero/Native/Borrow.fs)): a function that only reads a parameter is lent it, and neither counts it up nor down; so is every local that holds what is read out of it through
+  immutable fields (list tails too: the compiler says that they are written only while a list is built). A function takes a parameter over when it gives it on, returns it, builds where it was, is called through a pointer,
+  or makes a tail call that would otherwise leave something to drop.
+- **Reuse**: a match that takes apart a cell that nothing else holds moves the fields out instead of counting them, and keeps the cell for what it builds next of that size. Code written without mutation then writes in
+  place; when the data is shared, it is copied, with the same result.
 - **A function drops what it still holds** when it returns, calls on in its place, or lets an exception through. What was taken is null and costs nothing.
 - **Exceptions** are a flag that is looked at after each call that can raise one (which calls can is derived from the call graph). Leaving on an exception drops the frame like any other way out, so nothing is lost.
 - **The heap**: cells in classes of 16 bytes up to 512, cut from 256 KiB chunks, a freed cell handed out again first; larger objects from `malloc`. 8 bytes of header: count and type. Freeing is a loop, so a long list
@@ -18,17 +23,19 @@ is LLVM IR, ours included ([runtime.ll](../src/Zero/Native/runtime.ll)), and `cl
 `ENGINES=native tests/zero/wasm/run.sh tests/zero/wasm/cases/*` compares each program with .NET and counts what is left at its end; with `FSZ_RC_CHECK=1` every cell comes from `malloc` and the program runs under
 valgrind, so that a use after a free fails the case. `FSZ_RC_STATS=1 ./app` prints what a program allocated, freed and left.
 
-2026-12-26: 50 of 52 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects. The other two need files.
-The first run found one real cycle: `Lazy` kept its factory after computing its value (.NET releases it); fixed in the base library, for every target.
+2026-12-26: 68 of 70 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects. The other two need files.
+A case that begins with `// native: reuses` also fails when no cell was reused ([reuse.fs](../tests/zero/wasm/cases/reuse.fs)).
 
-Best of three, 4 cores, wall time and largest resident set (Wasmtime 51, Node 22.24, .NET 10 JIT; start-up included):
+Best of three, 4 cores, wall time and largest resident set (Node 22.24, .NET 10 JIT; start-up included). "Counting only" is the same backend without borrowing and reuse:
 
-| | native, own memory manager | Wasmtime, precompiled | Node, WasmGC | .NET 10 |
+| | native | native, counting only | Node, WasmGC | .NET 10 |
 | --- | --- | --- | --- | --- |
-| binary trees, depth 18 | 0.53 s, 18 MB | 1.07 s, 80 MB | 0.40 s, 86 MB | 0.87 s, 289 MB |
-| short-lived lists, 8 million cells | 0.08 s, 13 MB | 0.29 s, 16 MB | 0.07 s, 60 MB | 0.17 s, 274 MB |
+| binary trees, depth 18 | **0.37 s**, 18 MB | 0.54 s | 0.44 s, 86 MB | 0.87 s, 289 MB |
+| a list of 1000 mapped 30000 times by recursion | **0.10 s**, 13 MB | 0.23 s | 0.19 s, 59 MB | 0.42 s, 273 MB |
+| persistent search tree, 1 million inserts | **0.95 s**, 47 MB | 1.3 s | 1.67 s, 182 MB | 2.10 s, 307 MB |
+| short-lived lists through `List.map`, `filter`, `fold` | **0.07 s**, 13 MB | 0.08 s | 0.10 s, 60 MB | 0.17 s, 274 MB |
 
-Two small programs, not a benchmark suite. Nothing of the list below is done yet.
+The mapped list and the tree allocate 10 070 and 1 000 067 cells where they allocated 30 and 26 million: the rest is reused. Four small programs, not a benchmark suite.
 
 ## Limits
 
@@ -36,12 +43,14 @@ Two small programs, not a benchmark suite. Nothing of the list below is done yet
 - **The host**: standard input and output, arguments and the environment are there. Files are not: `fsz build --native` names what is missing.
 - **One thread**; the counts are not atomic.
 - Recursion that is not in tail position is bounded by the native stack.
-- Every reference passed on is counted as owned: no borrowed parameters, no reuse in place, records and tuples are objects.
+- **Reuse needs the match and the construction in one function.** `List.map` and its neighbours walk the list with `for` and build it in another function, so they allocate anew; recursion written by hand reuses.
+  A record updated with `{ r with ... }` is not reused either. Records and tuples are objects.
+- Recursion that builds behind the call (`x + 1 :: inc rest`) is as deep as the list; in Node and Wasmtime, not natively, ten thousand elements exhaust the stack.
 
 ## Next, in the order of what is expected to pay
 
-1. **Borrowed parameters, inferred**: a function that only reads an argument neither counts it up nor down.
-2. **Reuse**: a match that frees a cell and builds one of the same size writes into it when it was the only holder, so that pure code updates in place.
+1. ~~Borrowed parameters, inferred.~~ done 2026-12-26
+2. ~~Reuse.~~ done 2026-12-26 within a function; next: through inlining, so that the library's `map` reuses too.
 3. **Proofs instead of counts and checks**: where a value is known to be unshared, no counting; an index proven by a [contract](lean.md) needs no bounds check.
 4. **Regions, inferred**: what does not outlive a call goes on the stack or into an arena that is freed at once.
 5. **Cycles, by type**: only types that can be part of one (through something mutable) are candidates of a trial deletion; the others never pay. In [`.fsz`](language.md) immutable data cannot form one.

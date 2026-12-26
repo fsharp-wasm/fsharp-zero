@@ -44,6 +44,7 @@
     <Compile Include="Contracts.fs" />
     <Compile Include="Compile.fs" />
     <Compile Include="Native/Ownership.fs" />
+    <Compile Include="Native/Borrow.fs" />
     <Compile Include="Native/Llvm.fs" />
     <Compile Include="Native/Native.fs" />
     <Compile Include="Frontend.fs" />

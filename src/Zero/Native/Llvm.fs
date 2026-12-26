@@ -1,7 +1,7 @@
 /// Native code: the module as LLVM IR, with our own heap and reference counting instead of the engine's collector
 /// (`runtime.ll`).  A slot (local, temporary, global, field, element) owns the reference it holds; an expression
 /// gives an owned one.  What a function still holds when it ends, however it ends, it drops; what was taken is null
-/// and costs nothing.
+/// and costs nothing.  What is only lent (`Borrow`) is not counted at all.
 module internal FSharp.Zero.Wasm.Llvm
 
 open System
@@ -223,6 +223,9 @@ type private Heap(types: WTypeDeclEntry list) =
 type private Module =
     {
         Heap: Heap
+        Shapes: Borrow.Shapes
+        /// for each function, which of its parameters it is only lent
+        Lent: Dictionary<string, bool[]>
         /// the functions that can leave with an exception
         Throwing: HashSet<string>
         Imports: HashSet<string>
@@ -241,6 +244,19 @@ type private Body(m: Module, fn: WFuncDecl) =
     /// the slots that own what they hold
     let owned = ResizeArray<string>()
     let mutables = Ownership.mutables fn.Body
+
+    let lends (name: string) =
+        match m.Lent.TryGetValue name with
+        | true, mask -> ValueSome mask
+        | _ -> ValueNone
+
+    /// the locals that hold what something else keeps alive
+    let borrowed =
+        Borrow.locals m.Shapes heap.Managed fn (m.Lent.GetValueOrDefault(fn.Name, Array.create fn.Params.Length false))
+
+    /// the cells kept for something of their size, the innermost first, and every slot one is kept in
+    let offers = Stack<int * string>()
+    let tokens = ResizeArray<int * string>()
     let targets = Dictionary<string, string * (string * WType) option>()
     let joins = Dictionary<string, string * (string * WType) list>()
     let handlers = Stack<string>()
@@ -300,7 +316,7 @@ type private Body(m: Module, fn: WFuncDecl) =
         slotDeclarations.Append($"  {slot} = alloca {lltype}\n  store {lltype} zeroinitializer, ptr {slot}\n") |> ignore
         slots[name] <- (slot, ty)
 
-        if heap.Managed ty then
+        if heap.Managed ty && not (borrowed.Contains name) then
             owned.Add slot
 
         slot, ty
@@ -392,9 +408,54 @@ type private Body(m: Module, fn: WFuncDecl) =
     member private this.All(expressions: WExpr list) =
         this.Operands(List.map this.Operand expressions)
 
+    /// traps unless what is cast is of the type
+    member private this.Check(value: string, target: WType) =
+        match target with
+        | WType.Ref(index, nullable) when heap.Managed target ->
+            let passes = this.Test(value, index, nullable)
+            this.TrapIf(this.Value $"icmp eq i32 {passes}, 0", "cast")
+        | WType.Externref -> failwith "host references are not available natively"
+        | _ -> ()
+
+    /// a lent value: nothing is counted for looking at it
+    member private this.Peek(e: WExpr) : string =
+        match e with
+        | WExpr.LocalGet(name, _) -> this.Value $"load ptr, ptr {fst slots[name]}"
+        | WExpr.Const(WConst.Null _) -> "null"
+        | WExpr.Cast(inner, target) ->
+            let value = this.Peek inner
+            this.Check(value, target)
+            value
+        | WExpr.StructGet(obj, field, ty) ->
+            match exprWType obj with
+            | WType.Ref(index, _) ->
+                let p, release = this.Borrow obj
+                let value = this.Value $"load {heap.Lltype((heap.Fields index)[field])}, ptr {this.Field(index, p, field)}"
+                release ()
+                value
+            | other -> failwithf "a field of %A" other
+        | other -> failwithf "%A is not lent" other
+
+    /// an argument that is only lent.  One made for the call is held in a slot until it is over, so that an exception
+    /// drops it too
+    member private this.Lend(e: WExpr) : string * (unit -> unit) =
+        match Borrow.target e with
+        | ValueSome name when not (mutables.Contains name) -> this.Borrow e
+        | _ when Borrow.lent m.Shapes borrowed e -> this.Peek e, ignore
+        | _ ->
+            let ty = exprWType e
+            let slot = this.Temporary ty
+            this.Store(slot, this.Emit e)
+            this.Value $"load ptr, ptr {fst slot}", (fun () -> this.Drop(this.Take slot, ty))
+
     /// a value that is only looked into, and what releases it afterwards
     member private this.Borrow(e: WExpr) : string * (unit -> unit) =
         match e with
+        | _ when Borrow.lent m.Shapes borrowed e -> this.Peek e, ignore
+        | WExpr.Cast(inner, target) ->
+            let value, release = this.Borrow inner
+            this.Check(value, target)
+            value, release
         | WExpr.LocalGet(name, ty) when heap.Managed ty && not (mutables.Contains name) && slots.ContainsKey name ->
             this.Value $"load ptr, ptr {fst slots[name]}", ignore
         | WExpr.Call(Ownership.Move, [ WExpr.LocalGet(name, ty) ], _) ->
@@ -410,6 +471,13 @@ type private Body(m: Module, fn: WFuncDecl) =
                 value, (fun () -> this.Drop(this.Take slot, ty))
             else
                 value, ignore
+
+    /// gives a local its value: one of its own, or a lent one
+    member private this.Set(name: string, value: WExpr) =
+        match slots.TryGetValue name with
+        | true, (slot, _) when borrowed.Contains name -> this.Line $"store ptr {this.Peek value}, ptr {slot}"
+        | true, slot -> this.Store(slot, this.Emit value)
+        | _ -> this.Discard value
 
     // ── calls ────────────────────────────────────────────────────────────────
 
@@ -464,15 +532,42 @@ type private Body(m: Module, fn: WFuncDecl) =
         if not (m.Imports.Contains name || m.Functions.ContainsKey name) then
             failwithf "call of an unknown function %s" name
 
-        let values = this.All args
+        let mask = lends name
+        let releases = ResizeArray<unit -> unit>()
+        // only calls of the same result type can give up the frame
+        let inPlace = tail && result = fn.Result
+
+        let values =
+            this.Operands
+                [
+                    for i, argument in List.indexed args ->
+                        let ty, simple, produce = this.Operand argument
+
+                        match mask with
+                        | ValueSome mask when mask[i] ->
+                            if inPlace && not (Borrow.stays borrowed argument) then
+                                failwithf "an argument lent to %s would have to be released after it" name
+
+                            // what is lent is not parked either: it is not ours
+                            WType.Void,
+                            simple,
+                            fun () ->
+                                let value, release = this.Lend argument
+                                releases.Add release
+                                value
+                        | _ -> ty, simple, produce
+                ]
+
         let arguments = this.Arguments(List.zip args values)
 
-        // only calls of the same result type can give up the frame
-        if tail && result = fn.Result then
+        if inPlace then
             this.TailInvoke(this.Target name, result, arguments)
             ""
         else
             let value = this.Invoke(this.Target name, result, arguments, m.Throwing.Contains name)
+
+            for release in releases do
+                release ()
 
             if tail then
                 this.Return value
@@ -510,12 +605,134 @@ type private Body(m: Module, fn: WFuncDecl) =
         this.Line $"store i32 {id}, ptr {at}"
         p
 
+    /// a cell for the struct type: one that was taken apart and nothing else holds, or a new one
+    member private this.Cell(index: int) : string =
+        let fresh () =
+            this.Allocate(sizeOf $"%%t{index}", fst (heap.Id index))
+
+        match offers |> Seq.tryFind (fun (size, _) -> size = m.Shapes.Size index) with
+        | None -> fresh ()
+        | Some(_, slot) ->
+            let kept = this.Value $"load ptr, ptr {slot}"
+            let none = this.Value $"icmp eq ptr {kept}, null"
+            let make, again, made = this.Fresh "make", this.Fresh "again", this.Fresh "made"
+            this.Branch(none, make, again)
+            this.Place make
+            let other = fresh ()
+            this.Goto made
+            this.Place again
+            this.Line $"store ptr null, ptr {slot}"
+            this.Line $"store i32 1, ptr {kept}"
+            let at = this.Value $"getelementptr i8, ptr {kept}, i64 4"
+            this.Line $"store i32 {fst (heap.Id index)}, ptr {at}"
+            this.Line "call void @rc_reused()"
+            this.Goto made
+            this.Place made
+            this.Value $"phi ptr [ {other}, %%{make} ], [ {kept}, %%{again} ]"
+
+    /// `body` after its cell was taken apart into locals.  Held by nothing else, the cell gives the references it has
+    /// to the locals and is kept for what `body` builds; otherwise the locals get references of their own
+    member private this.TakeApart
+        (cell: string, index: int, reads: (string * int) list, last: WExpr, body: WExpr)
+        : string =
+        let fields = heap.Fields index
+        // a field that no local takes stays in the cell and is released with it
+        let reads = reads |> List.filter (fun (name, _) -> slots.ContainsKey name)
+        let size = m.Shapes.Size index
+        let bytes = sizeOf $"%%t{index}"
+        let p = this.Take slots[cell]
+
+        let rec check (e: WExpr) =
+            match e with
+            | WExpr.Cast(inner, target) ->
+                check inner
+                this.Check(p, target)
+            | _ -> ()
+
+        check last
+
+        let taken =
+            [
+                for name, field in reads ->
+                    let ty = fields[field]
+                    let value = this.Value $"load {heap.Lltype ty}, ptr {this.Field(index, p, field)}"
+
+                    match slots.TryGetValue name with
+                    | true, slot -> this.Store(slot, value)
+                    | _ -> ()
+
+                    ty, value
+            ]
+
+        let token =
+            if m.Shapes.Builds(size, body) then
+                let slot = "%" + this.Fresh "token."
+                slotDeclarations.Append($"  {slot} = alloca ptr\n  store ptr null, ptr {slot}\n") |> ignore
+                tokens.Add((size, slot))
+                // in a loop the slot may still hold the cell of the round before
+                let old = this.Value $"load ptr, ptr {slot}"
+                this.Line $"call void @rc_discard(ptr {old}, i64 {bytes})"
+                this.Line $"store ptr null, ptr {slot}"
+                Some slot
+            else
+                None
+
+        let count = this.Value $"load i32, ptr {p}"
+        let alone = this.Value $"icmp eq i32 {count}, 1"
+        let only, shared, on = this.Fresh "only", this.Fresh "shared", this.Fresh "apart"
+        this.Branch(alone, only, shared)
+        this.Place only
+
+        for field, ty in List.indexed fields do
+            if heap.Managed ty && not (reads |> List.exists (fun (_, read) -> read = field)) then
+                this.Drop(this.Value $"load ptr, ptr {this.Field(index, p, field)}", ty)
+
+        match token with
+        | Some slot -> this.Line $"store ptr {p}, ptr {slot}"
+        | None -> this.Line $"call fastcc void @heap_free(ptr {p}, i64 {bytes})"
+
+        this.Goto on
+        this.Place shared
+
+        for ty, value in taken do
+            if heap.Managed ty then
+                this.Dup value
+
+        let less = this.Value $"sub i32 {count}, 1"
+        this.Line $"store i32 {less}, ptr {p}"
+        this.Goto on
+        this.Place on
+
+        match token with
+        | Some slot ->
+            offers.Push((size, slot))
+            let value = this.Emit body
+            offers.Pop() |> ignore
+            value
+        | None -> this.Emit body
+
+    /// a destructuring whose last read is the last use of a cell of ours
+    member private this.TakingApart(e: WExpr) =
+        match Borrow.destructure e with
+        | ValueSome(struct (cell, index, reads, last, body)) when
+            slots.ContainsKey cell
+            && not (borrowed.Contains cell)
+            && exists
+                (fun x ->
+                    match x with
+                    | WExpr.Call(Ownership.Move, [ WExpr.LocalGet(name, _) ], _) -> name = cell
+                    | _ -> false)
+                last
+            ->
+            ValueSome(struct (cell, index, reads, last, body))
+        | _ -> ValueNone
+
     member private this.Field(index: int, p: string, field: int) =
         this.Value $"getelementptr %%t{index}, ptr {p}, i32 0, i32 {field + 2}"
 
     member private this.Struct(index: int, fields: (WType * bool * (unit -> string)) list) =
         let values = this.Operands fields
-        let p = this.Allocate(sizeOf $"%%t{index}", fst (heap.Id index))
+        let p = this.Cell index
 
         for field, (ty, value) in List.indexed (List.zip (heap.Fields index) values) do
             this.Line $"store {heap.Lltype ty} {value}, ptr {this.Field(index, p, field)}"
@@ -778,18 +995,17 @@ type private Body(m: Module, fn: WFuncDecl) =
         | WExpr.GlobalSet(name, value) ->
             this.Store((glob name, m.Globals[name]), this.Emit value)
             ""
-        | WExpr.Let(name, value, body)
+        | WExpr.Let(name, value, body) ->
+            match this.TakingApart e with
+            | ValueSome(struct (cell, index, reads, last, rest)) -> this.TakeApart(cell, index, reads, last, rest)
+            | ValueNone ->
+                this.Set(name, value)
+                this.Emit body
         | WExpr.LetMut(name, value, body) ->
-            match slots.TryGetValue name with
-            | true, slot -> this.Store(slot, this.Emit value)
-            | _ -> this.Discard value
-
+            this.Set(name, value)
             this.Emit body
         | WExpr.Assign(name, value) ->
-            match slots.TryGetValue name with
-            | true, slot -> this.Store(slot, this.Emit value)
-            | _ -> this.Discard value
-
+            this.Set(name, value)
             ""
         | WExpr.Call(name, args, result) -> this.Direct(name, args, result, false)
         | WExpr.TailCall(name, args, result) -> this.Direct(name, args, result, true)
@@ -972,14 +1188,7 @@ type private Body(m: Module, fn: WFuncDecl) =
             "null"
         | WExpr.Cast(obj, target) ->
             let value = this.Emit obj
-
-            match target with
-            | WType.Ref(index, nullable) when heap.Managed target ->
-                let passes = this.Test(value, index, nullable)
-                this.TrapIf(this.Value $"icmp eq i32 {passes}, 0", "cast")
-            | WType.Externref -> failwith "host references are not available natively"
-            | _ -> ()
-
+            this.Check(value, target)
             value
         | WExpr.RefIsNull obj ->
             let p, release = this.Borrow obj
@@ -1177,7 +1386,7 @@ type private Body(m: Module, fn: WFuncDecl) =
                 this.Declare(name, ty) |> ignore
 
         let result = heap.Lltype fn.Result
-        let value = this.Emit(Ownership.mark heap.Managed fn.Body)
+        let value = this.Emit(Ownership.mark heap.Managed borrowed lends fn.Body)
 
         if not terminated then
             this.Return value
@@ -1188,6 +1397,11 @@ type private Body(m: Module, fn: WFuncDecl) =
             for slot in owned do
                 let v = "%" + this.Fresh "d"
                 text.Append($"  {v} = load ptr, ptr {slot}\n  call void @rc_drop(ptr {v})\n") |> ignore
+
+            for size, slot in tokens do
+                let v = "%" + this.Fresh "d"
+                // the heap files a cell by its size rounded up, so the size of the layout does
+                text.Append($"  {v} = load ptr, ptr {slot}\n  call void @rc_discard(ptr {v}, i64 {size})\n") |> ignore
 
             text.ToString()
 
@@ -1251,7 +1465,7 @@ let private throwing (functions: WFuncDecl list) : HashSet<string> =
 
 /// the LLVM IR of the module, which together with `runtime` is the whole program; and the calls of the host that the
 /// program has and the native runtime does not
-let emit (runtime: string) (wmod: WModule) : string * string list =
+let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : string * string list =
     let heap = Heap wmod.Types
 
     let constant (e: WExpr) =
@@ -1289,9 +1503,13 @@ let emit (runtime: string) (wmod: WModule) : string * string list =
                 | _ -> ()
         ]
 
+    let shapes = Borrow.Shapes(wmod.Types, growsOnly, functions)
+
     let m =
         {
             Heap = heap
+            Shapes = shapes
+            Lent = Borrow.parameters shapes heap.Managed functions [ "_start"; initialise.Name ]
             Throwing = throwing functions
             Imports = HashSet [ for call, _, _, _ in imports -> call ]
             Functions = Dictionary(dict [ for f in functions -> f.Name, f ])

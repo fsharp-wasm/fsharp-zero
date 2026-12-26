@@ -511,6 +511,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     let classNumbers = Dictionary<string, int>()
     let functions = Dictionary<string, Function>()
     let guards = ResizeArray<Function>()
+    let growsOnly = HashSet<int>()
     /// what the program's own files declare, for a survey to compile whether it is reached or not
     let declared = ResizeArray<Function>()
     let library = Dictionary<struct (string * string), Function>()
@@ -2192,6 +2193,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "Wasm", "setTail", [ cell; tail ] ->
             let union = layout.Union(g.list_tcr_canon, typeArguments)
             let index, _ = union.Cases[g.cons_ucref.Index]
+            growsOnly.Add index |> ignore
             effect (WExpr.StructSet(WExpr.Cast(cell, WType.Ref(index, true)), 2, tail))
         | "Wasm", "successor", [ value ] ->
             let one =
@@ -4399,6 +4401,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             this.Attempt(pending.Dequeue(), ())
 
     /// whether the program declares guards, known once its files are declared
+    /// the cons cells whose tail is only written while the list is built, before anything sees it
+    member _.GrowsOnly = growsOnly
+
     member _.HasGuards = guards.Count > 0
 
     member _.HasComptime = hasComptime

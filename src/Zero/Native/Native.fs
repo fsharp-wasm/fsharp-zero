@@ -20,9 +20,9 @@ let private clang (arguments: string list) =
         1
 
 /// writes `output` and, next to it, the IR it was made from
-let build (output: string) (wmod: WasmGc.Core.AST.WModule) : int =
+let build (output: string) (growsOnly: Collections.Generic.HashSet<int>) (wmod: WasmGc.Core.AST.WModule) : int =
     let runtime = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "native", "runtime.ll"))
-    let ir, missing = Llvm.emit runtime wmod
+    let ir, missing = Llvm.emit runtime growsOnly wmod
     let source = output + ".ll"
 
     // `FSZ_RC_CHECK`: every cell comes from `malloc` and goes back to it, so that a memory checker (valgrind) sees a
