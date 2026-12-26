@@ -18,13 +18,57 @@ is LLVM IR, ours included ([runtime.ll](../src/Zero/Native/runtime.ll)), and `cl
   does not overflow the stack.
 - **Checks** that WebAssembly makes (bounds, casts, division by zero, a float with no integer) stop the program here too.
 
+## A guarantee: `[<InPlace>]`
+
+Reuse is an optimisation, and an optimisation can stop happening without anyone noticing. `[<InPlace>]` turns it into something the build checks: **every cell the function builds is paid for by a cell of that size that it takes
+apart, on every path, and it calls only what allocates nothing.** Otherwise the build fails, for every target ([InPlace.fs](../src/Zero/Native/InPlace.fs)).
+
+```fsharp
+namespace FSharp.Zero
+
+type InPlaceAttribute() =                  // declared by the program, as the other attributes are
+    inherit System.Attribute()
+```
+
+```fsharp
+[<InPlace>]
+let rec inc list =
+    match list with
+    | [] -> []
+    | x :: rest -> x + 1 :: inc rest       // one taken apart, one built
+
+[<InPlace>]
+let rec twice list =
+    match list with
+    | [] -> []
+    | x :: rest -> x :: x :: twice rest    // error: two built, one paid for
+```
+
+- **What it promises:** called with data that nothing else holds, the function allocates nothing. With shared data it copies, with the same result: whether a cell is shared is known only as the program runs.
+- **Also refused:** closures, arrays, strings, calls through a value, a cell that the function goes on using after taking it apart, and the mark on anything but a function or member called by name. What a path that raises builds
+  is its exception and needs no cell. A marked function is checked whether the program calls it or not.
+- It is valid F#: any other compiler ignores the attribute. Koka's `fip` and `fbip` are the closest relatives.
+- It says nothing about the stack: `inc` is as deep as its list.
+
+## Proofs instead of checks: `--trust-proofs`
+
+`fsz build --trust-proofs` leaves out what was proven when the program was built:
+
+- natively, the bounds check of an array or string access whose index is [proven](lean.md) inside on every way that leads to it: `for i in 0 .. items.Length - 1 do items[i]`, or after `requires (0 <= i && i < items.Length)`.
+  A WebAssembly engine checks its arrays itself, so nothing changes there;
+- for every target, `requires` and `ensures` written as calls (in `.fsz` conditions in signatures never run). Their conditions are then not evaluated at all.
+
+It is off by default: if the prover is wrong, a checked program stops, and an unchecked one corrupts its memory. The prover has no independent check yet. Not covered: `s.[i]` on a string through `get_Chars`, casts, division.
+
 ## Verified
 
 `ENGINES=native tests/zero/wasm/run.sh tests/zero/wasm/cases/*` compares each program with .NET and counts what is left at its end; with `FSZ_RC_CHECK=1` every cell comes from `malloc` and the program runs under
 valgrind, so that a use after a free fails the case. `FSZ_RC_STATS=1 ./app` prints what a program allocated, freed and left.
 
-2026-12-26: 68 of 70 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects. The other two need files.
+2026-12-26: 73 of 75 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects. The other two need files.
 A case that begins with `// native: reuses` also fails when no cell was reused ([reuse.fs](../tests/zero/wasm/cases/reuse.fs)).
+`// native: checked f` and `unchecked g` say whether a function still tests its indices ([proofs.fs](../tests/zero/wasm/cases/proofs.fs)). Of the `[<InPlace>]` promise: a loop through marked functions allocated 1 193 cells
+in 10 rounds and 1 193 in 10 000.
 
 Best of three, 4 cores, wall time and largest resident set (Node 22.24, .NET 10 JIT; start-up included). "Counting only" is the same backend without borrowing and reuse:
 
@@ -51,7 +95,7 @@ The mapped list and the tree allocate 10 070 and 1 000 067 cells where they allo
 
 1. ~~Borrowed parameters, inferred.~~ done 2026-12-26
 2. ~~Reuse.~~ done 2026-12-26 within a function; next: through inlining, so that the library's `map` reuses too.
-3. **Proofs instead of counts and checks**: where a value is known to be unshared, no counting; an index proven by a [contract](lean.md) needs no bounds check.
+3. **Proofs instead of counts and checks**: ~~an index proven by a [contract](lean.md) needs no bounds check~~ done 2026-12-26 (`--trust-proofs`); open: where a value is known to be unshared, no counting.
 4. **Regions, inferred**: what does not outlive a call goes on the stack or into an arena that is freed at once.
 5. **Cycles, by type**: only types that can be part of one (through something mutable) are candidates of a trial deletion; the others never pay. In [`.fsz`](language.md) immutable data cannot form one.
 6. **Threads**: counts stay plain until a value is shared between threads.

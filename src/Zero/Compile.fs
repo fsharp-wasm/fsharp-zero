@@ -319,6 +319,10 @@ let private guardAttribute = "FSharp.Zero.GuardAttribute"
 [<Literal>]
 let private comptimeAttribute = "FSharp.Zero.ComptimeAttribute"
 
+/// the attribute of a function that builds no cell it does not take apart (Native/InPlace.fs)
+[<Literal>]
+let private inPlaceAttribute = "FSharp.Zero.InPlaceAttribute"
+
 /// `a .. b` or `a .. step .. b` over `int`, as the source of a collection
 [<return: Struct>]
 let private (|IntRange|_|) (g: TcGlobals) (e: Expr) =
@@ -445,7 +449,7 @@ let private hostCalls =
 
 /// With `survey`, what cannot be compiled is reported and compilation goes on; the module is then not usable.
 /// `computed` holds what a `Start.Evaluate` module wrote; without it `Comptime` values are computed at start
-type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 array) as this =
+type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 array, ?trusted: HashSet<string>) as this =
     let ir = ModuleBuilder()
 
     /// FSharp.Core's Map and Set and the like are the prelude's own types
@@ -512,6 +516,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     let functions = Dictionary<string, Function>()
     let guards = ResizeArray<Function>()
     let growsOnly = HashSet<int>()
+    /// the functions marked `[<InPlace>]`, and each name one of them was compiled to
+    let marked = HashSet<Stamp>()
+    let inPlace = ResizeArray<string * Val>()
+    /// marked where the mark cannot be checked
+    let misplaced = ResizeArray<Val>()
     /// what the program's own files declare, for a survey to compile whether it is reached or not
     let declared = ResizeArray<Function>()
     let library = Dictionary<struct (string * string), Function>()
@@ -837,6 +846,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
             let name = ir.Fresh fn.Val.LogicalName
             instances[key] <- name
+
+            if marked.Contains fn.Val.Stamp then
+                inPlace.Add((name, fn.Val))
             pending.Enqueue(fun () -> this.CompileFunction(name, fn, types))
             name
 
@@ -2360,15 +2372,17 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | _, "nan", _ -> WExpr.Const(WConst.F64 System.Double.NaN)
         | _, "infinityf", _ -> WExpr.Const(WConst.F32 System.Single.PositiveInfinity)
         | _, "nanf", _ -> WExpr.Const(WConst.F32 System.Single.NaN)
-        | "IntrinsicFunctions", ("GetString" | "GetArray"), [ array; index ] -> WExpr.ArrayGet(array, index, resultType ())
-        | "IntrinsicFunctions", "SetArray", [ array; index; value ] -> effect (WExpr.ArraySet(array, index, value))
+        | "IntrinsicFunctions", ("GetString" | "GetArray"), [ array; index ] ->
+            WExpr.ArrayGet(array, this.Position(index, m), resultType ())
+        | "IntrinsicFunctions", "SetArray", [ array; index; value ] ->
+            effect (WExpr.ArraySet(array, this.Position(index, m), value))
         | "ArrayModule", "zeroCreate", [ count ] ->
             let element = destArrayTy g result
             let ty = layout.ArrayType element
             WExpr.ArrayNew(ty, count, defaultOf (layout.WType element), WType.Ref(ty, true))
         | "ArrayModule", "length", [ array ] -> WExpr.ArrayLen array
-        | "ArrayModule", "get", [ array; index ] -> WExpr.ArrayGet(array, index, resultType ())
-        | "ArrayModule", "set", [ array; index; value ] -> effect (WExpr.ArraySet(array, index, value))
+        | "ArrayModule", "get", [ array; index ] -> WExpr.ArrayGet(array, this.Position(index, m), resultType ())
+        | "ArrayModule", "set", [ array; index; value ] -> effect (WExpr.ArraySet(array, this.Position(index, m), value))
         | _ -> unsupported m "FSharp.Core's %s.%s" container name
 
     member private _.RefCell(ty: TType, m: range) =
@@ -2978,8 +2992,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | Expr.Val(vref, flags, _) ->
             match vref.LogicalName, arguments with
             // a refinement is proven before this: nothing of it runs, and what it wraps stays in tail position
-            | "requires", [ _ ] when Contracts.isRefinement vref.Deref -> unitValue
-            | "ensures", [ _; result ] when Contracts.isRefinement vref.Deref -> this.Expr(env, result)
+            | "requires", [ _ ] when Contracts.isErased trusted.IsSome vref.Deref -> unitValue
+            | "ensures", [ _; result ] when Contracts.isErased trusted.IsSome vref.Deref -> this.Expr(env, result)
             // `OptimizedClosures`: the function itself, with all its arguments
             | "Invoke", target :: rest when (layout.DelegateTy(this.TypeOf(env, target))).IsSome ->
                 let parts =
@@ -4331,6 +4345,18 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             if not isLibrary then
                 declared.Add fn
 
+                if marked inPlaceAttribute then
+                    let throughSlot =
+                        match v.MemberInfo with
+                        | Some info -> info.MemberFlags.IsOverrideOrExplicitImpl || info.MemberFlags.IsDispatchSlot
+                        | None -> false
+
+                    // anything else would be accepted and never looked at
+                    if fn.Groups.IsEmpty || v.ShouldInline || throughSlot then
+                        this.Misplaced v
+                    else
+                        this.Marked v
+
                 if marked guardAttribute then
                     guards.Add fn
 
@@ -4403,6 +4429,20 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// whether the program declares guards, known once its files are declared
     /// the cons cells whose tail is only written while the list is built, before anything sees it
     member _.GrowsOnly = growsOnly
+
+    /// the compiled functions that are to run in place
+    member _.InPlace = List.ofSeq inPlace
+
+    member private _.Marked(v: Val) = marked.Add v.Stamp |> ignore
+    member private _.Misplaced(v: Val) = misplaced.Add v
+
+    member _.MisplacedInPlace = List.ofSeq misplaced
+
+    /// the position of an array access, marked where the build proved it inside and the proof is trusted
+    member private _.Position(index: WExpr, m: range) =
+        match trusted with
+        | Some proven when proven.Contains(Contracts.span m) -> WExpr.Call(Contracts.InBounds, [ index ], WType.I32)
+        | _ -> index
 
     member _.HasGuards = guards.Count > 0
 
@@ -4499,9 +4539,9 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         let initialised = [ for make in initialisers -> this.Attempt(make, WExpr.Nop) ]
 
         // generic functions are compiled for `int`
-        if survey.IsSome then
-            for fn in declared do
-                if not fn.Groups.IsEmpty && not fn.Val.IsCompilerGenerated then
+        // and so is what is marked `[<InPlace>]`: it is checked whether the program calls it or not
+        for fn in declared do
+            if (survey.IsSome || marked.Contains fn.Val.Stamp) && not fn.Groups.IsEmpty && not fn.Val.IsCompilerGenerated then
                     let types = [ for typar in fn.Typars -> typar, g.int32_ty ]
                     this.Attempt((fun () -> this.Instance(fn, types) |> ignore), ())
 

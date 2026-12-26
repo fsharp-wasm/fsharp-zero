@@ -60,6 +60,8 @@ for case in "${cases[@]}"; do
     [[ $case == *.fsproj ]] && mapfile -t sources < <(project_sources "$case")
     oracle=()
     [[ $case == *.fsz ]] && oracle=("$root/src/Zero/prelude/31_refinements.fs")
+    # options of fsz that the case is built with: `// fsz: --trust-proofs`
+    read -ra options <<<"$([ -d "$case" ] || sed -n 's#^// fsz: ##p' "$case")"
     problem=
 
     if [[ $case == */rejected/* ]]; then
@@ -73,7 +75,7 @@ $(head -3 "$out/$name.fsz")"
         fi
     elif ! "$dotnet" "$fsc" "@$out/fsc.rsp" "${oracle[@]}" "${sources[@]}" -o:"$out/$name.dll" >"$out/$name.fsc" 2>&1; then
         problem="fsc: $(grep -m3 error "$out/$name.fsc")"
-    elif ! "$dotnet" "$fsz" build "${sources[@]}" -o "$out/$name.wasm" >"$out/$name.fsz" 2>&1; then
+    elif ! "$dotnet" "$fsz" build "${options[@]}" "${sources[@]}" -o "$out/$name.wasm" >"$out/$name.fsz" 2>&1; then
         problem="fsz: $(head -3 "$out/$name.fsz")"
     else
         echo "$config" >"$out/$name.runtimeconfig.json"
@@ -82,7 +84,7 @@ $(head -3 "$out/$name.fsz")"
         expected=$?
         for engine in "${engines[@]}"; do
             if [ "$engine" = native ]; then
-                if ! "$dotnet" "$fsz" build --native "${sources[@]}" -o "$out/$name.exe" >"$out/$name.native.err" 2>&1; then
+                if ! "$dotnet" "$fsz" build --native "${options[@]}" "${sources[@]}" -o "$out/$name.exe" >"$out/$name.native.err" 2>&1; then
                     problem="native: $(grep -m3 -E 'error|Exception|fsz:' "$out/$name.native.err" | cut -c1-300)"
                     break
                 fi
@@ -91,6 +93,17 @@ $(head -3 "$out/$name.fsz")"
                 (fresh "$name" && FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" "${arguments[@]}" <"$out/stdin" >"$out/$name.$engine" 2>"$out/$name.$engine.err")
             fi
             actual=$?
+            # `// native: checked f` and `unchecked g`: does the function test an index against its array
+            if [ $engine = native ]; then
+                for kind in checked unchecked; do
+                    for function in $([ -d "$case" ] || sed -n "s#^// native: $kind ##p" "$case"); do
+                        found=unchecked
+                        awk "/^define .*@\"f\\.$function\\\$/,/^}/" "$out/$name.exe.ll" | grep -q trap.index && found=checked
+                        [ $found = $kind ] || problem="native: $function is $found"
+                    done
+                done
+                [ -z "$problem" ] || break
+            fi
             # a case that says `// native: reuses` has to build into cells it took apart
             if [ $engine = native ] && grep -q '^// native: reuses' "$case" && ! grep -q ' [1-9][0-9]* reused' "$out/$name.native.err"; then
                 problem="native: no cell was reused"

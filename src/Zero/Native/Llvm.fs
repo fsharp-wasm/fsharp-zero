@@ -47,7 +47,13 @@ let private sizeOf (ty: string) =
     $"ptrtoint (ptr getelementptr ({ty}, ptr null, i32 1) to i64)"
 
 /// what the program's types are on the heap
-type private Heap(types: WTypeDeclEntry list) =
+/// an index, and whether the build proved it inside its array
+let private unproven (e: WExpr) =
+    match e with
+    | WExpr.Call(Contracts.InBounds, [ index ], _) -> index, true
+    | _ -> e, false
+
+type private Heap(types: WTypeDeclEntry list, managed: WType -> bool) =
     let defs = [| for t in types -> t.Def |]
 
     /// each struct's number and the largest of its subtypes', numbered in depth-first order, so that a type test is a
@@ -91,19 +97,11 @@ type private Heap(types: WTypeDeclEntry list) =
     member _.Def i = defs[i]
     member _.Id i = ids[i]
 
-    /// is a value of the type counted
     member _.Managed(ty: WType) =
         match ty with
-        | WType.Ref(i, _) ->
-            match defs[i] with
-            | WTypeDef.Func _ -> false
-            | _ -> true
-        | WType.EqRef
-        | WType.AnyRef
-        | WType.I31ref -> true
         | WType.Externref
         | WType.ExternNonNull -> failwith "host references are not available natively"
-        | _ -> false
+        | _ -> managed ty
 
     member _.Lltype(ty: WType) =
         match ty with
@@ -252,7 +250,7 @@ type private Body(m: Module, fn: WFuncDecl) =
 
     /// the locals that hold what something else keeps alive
     let borrowed =
-        Borrow.locals m.Shapes heap.Managed fn (m.Lent.GetValueOrDefault(fn.Name, Array.create fn.Params.Length false))
+        Borrow.locals m.Shapes fn m.Lent[fn.Name]
 
     /// the cells kept for something of their size, the innermost first, and every slot one is kept in
     let offers = Stack<int * string>()
@@ -610,25 +608,37 @@ type private Body(m: Module, fn: WFuncDecl) =
         let fresh () =
             this.Allocate(sizeOf $"%%t{index}", fst (heap.Id index))
 
-        match offers |> Seq.tryFind (fun (size, _) -> size = m.Shapes.Size index) with
-        | None -> fresh ()
-        | Some(_, slot) ->
-            let kept = this.Value $"load ptr, ptr {slot}"
-            let none = this.Value $"icmp eq ptr {kept}, null"
-            let make, again, made = this.Fresh "make", this.Fresh "again", this.Fresh "made"
-            this.Branch(none, make, again)
-            this.Place make
+        match [ for size, slot in offers do if size = m.Shapes.Size index then slot ] with
+        | [] -> fresh ()
+        | candidates ->
+            // one may have been built into already on the way here: the next of the size is asked then
+            let made = this.Fresh "made"
+
+            let reused, last =
+                (([], ""), candidates)
+                ||> List.fold (fun (reused, _) slot ->
+                    let kept = this.Value $"load ptr, ptr {slot}"
+                    let none = this.Value $"icmp eq ptr {kept}, null"
+                    let next, again = this.Fresh "next", this.Fresh "again"
+                    this.Branch(none, next, again)
+                    this.Place again
+                    this.Line $"store ptr null, ptr {slot}"
+                    this.Line $"store i32 1, ptr {kept}"
+                    let at = this.Value $"getelementptr i8, ptr {kept}, i64 4"
+                    this.Line $"store i32 {fst (heap.Id index)}, ptr {at}"
+                    this.Line "call void @rc_reused()"
+                    this.Goto made
+                    this.Place next
+                    (kept, again) :: reused, next)
+
             let other = fresh ()
             this.Goto made
-            this.Place again
-            this.Line $"store ptr null, ptr {slot}"
-            this.Line $"store i32 1, ptr {kept}"
-            let at = this.Value $"getelementptr i8, ptr {kept}, i64 4"
-            this.Line $"store i32 {fst (heap.Id index)}, ptr {at}"
-            this.Line "call void @rc_reused()"
-            this.Goto made
             this.Place made
-            this.Value $"phi ptr [ {other}, %%{make} ], [ {kept}, %%{again} ]"
+
+            let sources =
+                String.concat ", " [ for value, block in (other, last) :: reused -> $"[ {value}, %%{block} ]" ]
+
+            this.Value $"phi ptr {sources}"
 
     /// `body` after its cell was taken apart into locals.  Held by nothing else, the cell gives the references it has
     /// to the locals and is kept for what `body` builds; otherwise the locals get references of their own
@@ -713,18 +723,8 @@ type private Body(m: Module, fn: WFuncDecl) =
 
     /// a destructuring whose last read is the last use of a cell of ours
     member private this.TakingApart(e: WExpr) =
-        match Borrow.destructure e with
-        | ValueSome(struct (cell, index, reads, last, body)) when
-            slots.ContainsKey cell
-            && not (borrowed.Contains cell)
-            && exists
-                (fun x ->
-                    match x with
-                    | WExpr.Call(Ownership.Move, [ WExpr.LocalGet(name, _) ], _) -> name = cell
-                    | _ -> false)
-                last
-            ->
-            ValueSome(struct (cell, index, reads, last, body))
+        match Borrow.takesApart borrowed e with
+        | ValueSome(struct (cell, _, _, _, _) as found) when slots.ContainsKey cell -> ValueSome found
         | _ -> ValueNone
 
     member private this.Field(index: int, p: string, field: int) =
@@ -756,6 +756,13 @@ type private Body(m: Module, fn: WFuncDecl) =
         this.Value $"getelementptr %%t{index}, ptr {p}, i32 0, i32 3, i64 {at}"
 
     /// the position in the array, checked
+    /// a position as the machine takes it, checked unless the build proved it
+    member private this.Position(p: string, index: string, proven: bool) =
+        if proven then
+            this.Value $"zext i32 {index} to i64"
+        else
+            this.Index(p, index)
+
     member private this.Index(p: string, index: string) =
         let wide = this.Value $"zext i32 {index} to i64"
         let beyond = this.Value $"icmp uge i64 {wide}, {this.Length p}"
@@ -1097,7 +1104,8 @@ type private Body(m: Module, fn: WFuncDecl) =
 
             let element = heap.Element index
             let p, release = this.Borrow arr
-            let at = this.Index(p, this.Emit at)
+            let at, proven = unproven at
+            let at = this.Position(p, this.Emit at, proven)
             let value = this.Value $"load {heap.Lltype element}, ptr {this.ElementAt(index, p, at)}"
 
             let value =
@@ -1119,9 +1127,10 @@ type private Body(m: Module, fn: WFuncDecl) =
 
             let element = heap.Element index
             let p, release = this.Borrow arr
+            let at, proven = unproven at
             let at = this.Emit at
             let value = this.Emit value
-            let at = this.Index(p, at)
+            let at = this.Position(p, at, proven)
             let target = this.ElementAt(index, p, at)
 
             if heap.Managed element then
@@ -1466,7 +1475,6 @@ let private throwing (functions: WFuncDecl list) : HashSet<string> =
 /// the LLVM IR of the module, which together with `runtime` is the whole program; and the calls of the host that the
 /// program has and the native runtime does not
 let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : string * string list =
-    let heap = Heap wmod.Types
 
     let constant (e: WExpr) =
         match e with
@@ -1504,12 +1512,13 @@ let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : string * 
         ]
 
     let shapes = Borrow.Shapes(wmod.Types, growsOnly, functions)
+    let heap = Heap(wmod.Types, shapes.Managed)
 
     let m =
         {
             Heap = heap
             Shapes = shapes
-            Lent = Borrow.parameters shapes heap.Managed functions [ "_start"; initialise.Name ]
+            Lent = Borrow.parameters shapes functions [ "_start"; initialise.Name ]
             Throwing = throwing functions
             Imports = HashSet [ for call, _, _, _ in imports -> call ]
             Functions = Dictionary(dict [ for f in functions -> f.Name, f ])

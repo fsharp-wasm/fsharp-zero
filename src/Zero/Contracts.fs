@@ -58,8 +58,31 @@ let isRefinement (v: Val) = entityOf v = "FSharp.Zero.Refinements"
 let private isContractLibrary (v: Val) =
     isRefinement v || entityOf v = "FSharp.Zero.Contracts"
 
+/// what is proven when the program is built and need not run: the refinements always, the contracts written as
+/// calls when the proofs are trusted
+let isErased (trusted: bool) (v: Val) =
+    isRefinement v || (trusted && entityOf v = "FSharp.Zero.Contracts")
+
+/// marks the index of an array access that is proven to be inside the array
+[<Literal>]
+let InBounds = "$fsz.inbounds"
+
+/// the whole of a range: two accesses can begin at one place
+let span (m: range) =
+    $"{m.FileName}:{m.StartLine}:{m.StartColumn}-{m.EndLine}:{m.EndColumn}"
+
 let private isCore (v: Val) =
     (entityOf v).StartsWith("Microsoft.FSharp", StringComparison.Ordinal)
+
+/// does a function of FSharp.Core take an array and a position in it
+let private isAccess (entity: string) (name: string) =
+    match name with
+    | "GetArray"
+    | "SetArray"
+    | "GetString" -> entity.EndsWith("IntrinsicFunctions", StringComparison.Ordinal)
+    | "get"
+    | "set" -> entity.EndsWith("ArrayModule", StringComparison.Ordinal)
+    | _ -> false
 
 /// `f a b`, `b |> f a` and `f a <| b` are one call of `f`
 let rec private call (e: Expr) : (ValRef * range * Expr list) option =
@@ -231,6 +254,9 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
     /// the references to contracts that were checked, and what could not be proven
     member val Checked = HashSet<string>()
     member val Failures = ResizeArray<range * string>()
+    /// the array accesses, by whether their position was proven inside on a way that leads to them
+    member val Inside = HashSet<string>()
+    member val Outside = HashSet<string>()
 
     member private _.Name() =
         names <- names + 1
@@ -497,11 +523,13 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
             | true, contract when arguments.Length >= contract.Groups.Length ->
                 checked' ()
                 this.Contracted(checking, state, contract, m, arguments, ty)
-            | _ when isCore v -> this.Core(checking, state, name, entityOf v, arguments, ty)
+            | _ when isCore v -> this.Core(checking, state, name, entityOf v, arguments, ty, whole.Range)
             | _ -> ordinary ()
 
     /// what is known of the functions of FSharp.Core
-    member private this.Core(checking: bool, state: State, name: string, entity: string, arguments: Expr list, ty: TType) : State * Value =
+    member private this.Core
+        (checking: bool, state: State, name: string, entity: string, arguments: Expr list, ty: TType, at: range)
+        : State * Value =
         let within (name: string) =
             entity.EndsWith(name, StringComparison.Ordinal)
 
@@ -544,6 +572,16 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
             (state, this.Exact(state, ty, fun () -> a))
         | ("get_Length" | "Length"), list :: _ -> (state, Number(this.Length list))
         | "length", [ array ] when ofArray || within "ListModule" || within "StringModule" -> (state, Number(this.Length array))
+        | _, array :: position :: _ when isAccess entity name ->
+            if checking then
+                let inside =
+                    match position with
+                    | Number i -> this.Proves(state, All [ atMost (constant 0L) i; less i (this.Length array) ])
+                    | _ -> false
+
+                (if inside then this.Inside else this.Outside).Add(span at) |> ignore
+
+            state, this.Fresh ty
         | ("zeroCreate" | "create" | "init"), Number count :: _ when ofArray -> (this.Array(state, count))
         | ("map" | "mapi" | "copy" | "rev" | "sort" | "sortDescending" | "sortBy" | "sortByDescending" | "sortWith"), _ when
             ofArray && not (isFunTy g ty)
@@ -759,8 +797,9 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
         this.Eval(true, { Facts = []; Values = Map.empty }, body) |> ignore
 
 /// Where the program calls a function without what it requires, breaks a promise, or uses a function with a contract
-/// in a way that cannot be checked.  A program without contracts is not looked at
-let verify (g: TcGlobals) (files: CheckedImplFile list) : (range * string) list =
+/// in a way that cannot be checked; a program without contracts is not looked at.  With `accesses`, also the array
+/// accesses that are proven to stay inside
+let verify (g: TcGlobals) (accesses: bool) (files: CheckedImplFile list) : (range * string) list * HashSet<string> =
     let definitionsOf =
         [
             for CheckedImplFile(contents = contents) in files do
@@ -796,9 +835,12 @@ let verify (g: TcGlobals) (files: CheckedImplFile list) : (range * string) list 
         | Some v when not v.IsMutable && (fst (peel [] body)).IsEmpty -> definitions[identity g v] <- body
         | _ -> ()
 
-    let relevant (v: Val) =
+    let contracted (v: Val) =
         isContractLibrary v
         || (contracts.Count > 0 && contracts.ContainsKey(identity g v))
+
+    let relevant (v: Val) =
+        contracted v || (accesses && isCore v && isAccess (entityOf v) v.LogicalName)
 
     let checker = Checker(g, contracts, definitions, leading)
 
@@ -811,13 +853,20 @@ let verify (g: TcGlobals) (files: CheckedImplFile list) : (range * string) list 
                     checker.Definition body
 
                     for vref, m in found do
-                        if not (checker.Checked.Contains $"{identity g vref.Deref}@{place m}") then
+                        if contracted vref.Deref && not (checker.Checked.Contains $"{identity g vref.Deref}@{place m}") then
                             if vref.LogicalName = "requires" && isContractLibrary vref.Deref then
                                 m, "`requires` stands at the start of the body of a function that is called by name"
                             else
                                 m, $"`{vref.DisplayName}` has a contract: call it by name, with all its arguments"
         ]
 
+    checker.Inside.ExceptWith checker.Outside
+
+    // the walk for the contracts passes accesses too, asked for or not
+    if not accesses then
+        checker.Inside.Clear()
+
     (List.ofSeq checker.Failures @ unchecked')
     |> List.distinctBy (fun (m, message) -> place m, message)
-    |> List.sortBy (fun (m, _) -> m.FileName, m.StartLine, m.StartColumn)
+    |> List.sortBy (fun (m, _) -> m.FileName, m.StartLine, m.StartColumn),
+    checker.Inside

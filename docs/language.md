@@ -57,6 +57,8 @@ as they are in F#. Lengths become part of types (`Vector<n>`).
 | `new`, events, reflection | functions; `actor` and streams from the libraries | .NET's object model has no host here |
 | exceptions for expected failures | `Result` | exceptions are for faults of the program |
 
+Where code written without mutation has to write in place, [`[<InPlace>]`](memory.md) says so and the build checks it; it works in `.fs` and `.fsz` alike.
+
 A `mutable` local that does not leave its function stays, and so do arrays. A value that comes from an `.fs` file is checked where it enters: a null or a broken condition stops there.
 
 ## Order

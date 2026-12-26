@@ -135,7 +135,7 @@ contract-off-by-one.fs(29,30): error: cannot prove `0 <= i && i < items.Length`,
   `/` and `%` are followed for a positive constant; products of two unknowns not at all. `int`, `byte`, `char` and the other types up to 32 bits are followed, `int64` only in comparisons.
 - **The prover** (`src/Zero/Prover.fs`, linear arithmetic by Fourier–Motzkin elimination) needs no external solver. It can fail to prove what is true; it is meant never to prove what is false. There is no independent check of it.
 - **A function with a contract is called by name, with all its arguments.** It cannot be passed on as a value, and a member that is called through its slot (an override, an interface's) can have none: the caller would not know which body runs.
-- The tests stay in the program: proofs are not yet erased. Cost and size of that were not measured.
+- The tests stay in the program unless it is built with `--trust-proofs` ([memory.md](memory.md)), which also leaves out the bounds checks of native programs where the index is proven. Cost and size of the tests were not measured.
 
 Tests: `tests/zero/wasm/cases/contracts.fs` (proven, and the same output as .NET), `tests/zero/wasm/rejected/contract-*.fs` (off by one, the overflow of a sum, a mutable index, a broken promise, a function passed on, an override).
 

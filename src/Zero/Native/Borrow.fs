@@ -70,6 +70,18 @@ type Shapes(types: WTypeDeclEntry list, growsOnly: HashSet<int>, functions: WFun
                          (at + widest - 1) / widest * widest
                      | _ -> 0 |]
 
+    /// is a value of the type counted
+    member _.Managed(ty: WType) =
+        match ty with
+        | WType.Ref(i, _) ->
+            match defs[i] with
+            | WTypeDef.Func _ -> false
+            | _ -> true
+        | WType.EqRef
+        | WType.AnyRef
+        | WType.I31ref -> true
+        | _ -> false
+
     /// bytes of a cell of the struct type
     member _.Size(index: int) = sizes[index]
 
@@ -118,6 +130,21 @@ let destructure (e: WExpr) =
         | _ -> ValueNone
     | _ -> ValueNone
 
+/// a destructuring whose last read is the last use of a cell that is ours, in a body whose ownership is marked
+let takesApart (borrowed: HashSet<string>) (e: WExpr) =
+    match destructure e with
+    | ValueSome(struct (cell, _, _, last, _) as found) when
+        not (borrowed.Contains cell)
+        && exists
+            (fun x ->
+                match x with
+                | WExpr.Call(Ownership.Move, [ WExpr.LocalGet(name, _) ], _) -> name = cell
+                | _ -> false)
+            last
+        ->
+        ValueSome found
+    | _ -> ValueNone
+
 /// is `e` a value that something else keeps alive, given the locals that are
 let rec lent (shapes: Shapes) (borrowed: HashSet<string>) (e: WExpr) : bool =
     match e with
@@ -159,7 +186,7 @@ let private definitions (body: WExpr) =
 
 /// the locals of a function that hold what something else keeps alive: the parameters it is lent, and whatever is
 /// only ever read out of one of them
-let locals (shapes: Shapes) (managed: WType -> bool) (fn: WFuncDecl) (lentParameters: bool[]) : HashSet<string> =
+let locals (shapes: Shapes) (fn: WFuncDecl) (lentParameters: bool[]) : HashSet<string> =
     let parameters =
         [
             for i, (name, _) in List.indexed fn.Params do
@@ -177,7 +204,7 @@ let locals (shapes: Shapes) (managed: WType -> bool) (fn: WFuncDecl) (lentParame
                 (defined.Keys
                  |> Seq.filter (fun name ->
                      match types.TryGetValue name with
-                     | true, ty -> managed ty
+                     | true, ty -> shapes.Managed ty
                      | _ -> false))
         )
 
@@ -243,7 +270,7 @@ let private needs (shapes: Shapes) (lends: string -> bool[] voption) (borrowed: 
 
 /// for each function which of its parameters it is only lent.  A function that is called through a pointer takes all
 /// it is given; so does one that another function calls in its place with something it would have to drop afterwards
-let parameters (shapes: Shapes) (managed: WType -> bool) (functions: WFuncDecl list) (roots: string list) =
+let parameters (shapes: Shapes) (functions: WFuncDecl list) (roots: string list) =
     let pointed =
         HashSet<string>(
             seq {
@@ -272,7 +299,7 @@ let parameters (shapes: Shapes) (managed: WType -> bool) (functions: WFuncDecl l
 
         masks[f.Name] <-
             [|
-                for name, ty in f.Params -> not (pointed.Contains f.Name) && managed ty && not (assigned.Contains name)
+                for name, ty in f.Params -> not (pointed.Contains f.Name) && shapes.Managed ty && not (assigned.Contains name)
             |]
 
     let lends (name: string) =
@@ -288,14 +315,14 @@ let parameters (shapes: Shapes) (managed: WType -> bool) (functions: WFuncDecl l
 
         for f in functions do
             let mask = masks[f.Name]
-            let borrowed = locals shapes managed f mask
+            let borrowed = locals shapes f mask
 
             for i, (name, _) in List.indexed f.Params do
                 if mask[i] && needs shapes lends borrowed f name then
                     mask[i] <- false
                     more <- true
 
-            let borrowed = locals shapes managed f mask
+            let borrowed = locals shapes f mask
 
             iter
                 (fun e ->
