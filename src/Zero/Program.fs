@@ -2,6 +2,7 @@
 /// fsz build --native <file.fs>... [-o app]     a native program with our own memory management, through LLVM
 ///           --trust-proofs    what is proven is not checked again when the program runs
 /// fsz check <file.fs>...      everything the back end cannot compile yet, most frequent first
+///           --places          each place of each gap, not only the first
 /// fsz dump  <file.fs>...      the typed tree the back end sees, one binding after the other
 /// fsz run   <app.wasm>        on Wasmtime or Node
 module internal FSharp.Zero.Wasm.Program
@@ -197,7 +198,9 @@ and private execute directories wasm arguments =
         eprintfn "fsz: %s" reason
         2
 
-let private check (sources: string list) =
+let private check (arguments: string list) =
+    let everywhere, sources = arguments |> List.partition ((=) "--places")
+
     match Frontend.check sources with
     | Error errors ->
         errors |> List.iter (eprintfn "%O")
@@ -214,8 +217,13 @@ let private check (sources: string list) =
             found.Add(($"internal: {error.Message}", Range.range0))
 
         for what, places in found |> Seq.distinct |> Seq.groupBy fst |> Seq.sortByDescending (snd >> Seq.length) do
-            let _, first = Seq.head places
-            printfn "%4d  %s  (%s:%d)" (Seq.length places) what (Path.GetFileName first.FileName) first.StartLine
+            let shown = if everywhere.IsEmpty then Seq.truncate 1 places else places
+
+            printfn
+                "%4d  %s  (%s)"
+                (Seq.length places)
+                what
+                (String.concat " " [ for _, m in shown -> $"{Path.GetFileName m.FileName}:{m.StartLine}" ])
 
         let inPlace () =
             let compiler, complete = compile checkedProgram Compile.Start.Program None None

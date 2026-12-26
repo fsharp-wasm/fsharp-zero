@@ -30,13 +30,13 @@ sources_of() {
 {
     echo "$built/obj/FSharp.Build/Release/net10.0/buildproperties.fs"
     printf '%s\n' "$out"/{FSComp,UtilsStrings}.{fsi,fs}
-    # the interactive shell and the test host are not part of fsz
-    sources_of "$root/src/Compiler/FSharp.Compiler.Service.fsproj" | grep -vE '/(Interactive|Legacy)/|/(FSComp|UtilsStrings)\.'
+    # the interactive shell, with the emitter only it uses, and the test host are not part of fsz; nor are type providers
+    sources_of "$root/src/Compiler/FSharp.Compiler.Service.fsproj" | grep -vE '/(Interactive|Legacy)/|/(FSComp|UtilsStrings|ilreflect)\.'
     sources_of "$root/src/Zero/fsz.fsproj"
 } >"$out/sources"
 
 defines=()
-for name in COMPILER FSZ NET NETCOREAPP NET8_0_OR_GREATER NET10_0 NET10_0_OR_GREATER; do defines+=("--define:$name"); done
+for name in COMPILER FSZ NET NETCOREAPP NET5_0_OR_GREATER NET6_0_OR_GREATER NET7_0_OR_GREATER NET8_0_OR_GREATER NET9_0_OR_GREATER NET10_0 NET10_0_OR_GREATER NO_TYPEPROVIDERS; do defines+=("--define:$name"); done
 
 mapfile -t sources <"$out/sources"
 status=0

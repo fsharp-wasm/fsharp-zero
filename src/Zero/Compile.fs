@@ -4542,8 +4542,18 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         // and so is what is marked `[<InPlace>]`: it is checked whether the program calls it or not
         for fn in declared do
             if (survey.IsSome || marked.Contains fn.Val.Stamp) && not fn.Groups.IsEmpty && not fn.Val.IsCompilerGenerated then
-                    let types = [ for typar in fn.Typars -> typar, g.int32_ty ]
-                    this.Attempt((fun () -> this.Instance(fn, types) |> ignore), ())
+                // any type will do, except where the parameter says of what it has to be one
+                let numbers = [ for typar in fn.Typars -> typar, g.int32_ty ]
+
+                let stands (typar: Typar) =
+                    typar.Constraints
+                    |> List.tryPick (function
+                        | TyparConstraint.CoercesTo(ty, _) -> Some(instType numbers ty)
+                        | _ -> None)
+                    |> Option.defaultValue g.int32_ty
+
+                let types = [ for typar in fn.Typars -> typar, stands typar ]
+                this.Attempt((fun () -> this.Instance(fn, types) |> ignore), ())
 
         let exitCode = WExpr.LocalGet("exitCode", WType.I32)
 
