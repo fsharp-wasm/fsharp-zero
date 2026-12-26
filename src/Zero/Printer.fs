@@ -184,7 +184,8 @@ type Printer(g: TcGlobals, layout: Layout, ir: ModuleBuilder, ops: Operators, ho
         | Shape.Exception -> WExpr.StructGet(value, 1, text)
         | Shape.Object _ -> host.ToString value
         | Shape.Opaque -> host.Pretty value
-        | Shape.Function _ -> unsupported m "%%A of a function"
+        // .NET shows the name its compiler gave the closure (`<fun:main@10>`), which no program can depend on
+        | Shape.Function _ -> andThen [ value ] (ir.Literal "<fun>")
         | shape ->
             let w = layout.WType ty
 

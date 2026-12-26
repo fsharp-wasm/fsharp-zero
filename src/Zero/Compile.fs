@@ -374,6 +374,7 @@ let private libraryTypes =
         "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
         "System.Text.StringBuilder", "StringBuilder", "StringBuilders"
         "System.Lazy`1", "Deferred`1", "Deferreds"
+        "Microsoft.FSharp.Control.FSharpEvent`1", "Event`1", "FSharpEvent"
         "System.Collections.Generic.IEnumerator`1", "Enumerator`1", "Enumerators"
         "System.Collections.Generic.List`1.Enumerator", "Enumerator`1", "Enumerators"
     ]
@@ -383,6 +384,8 @@ let private methodModules =
         for name, _, methods in libraryTypes -> name, methods
         yield "System.String", "Strings"
         yield "System.Char", "Chars"
+        yield "System.MemoryExtensions", "Spans"
+        yield "System.ReadOnlySpan`1", "Spans"
         yield "System.Int32", "Int32s"
         yield "System.Int64", "Int64s"
         yield "System.Double", "Doubles"
@@ -420,6 +423,7 @@ let private standsFor =
         yield "AsyncOf`1", "Microsoft.FSharp.Control.FSharpAsync`1"
         yield "AsyncBuilderOf", "Microsoft.FSharp.Control.FSharpAsyncBuilder"
         yield "CancellationOf", "System.Threading.CancellationToken"
+        yield "Published`2", "Microsoft.FSharp.Control.IEvent`2"
     ]
 
 /// The calls of WASI preview1 the library makes: its instruction, the import's name and parameters.  Each returns an
@@ -1131,7 +1135,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             | true, fn ->
                 let (ValReprInfo(_, groups, _)) = arityOfVal vref.Deref
                 // a property's getter or a method without arguments takes a unit, which the library's function does not
-                let getter = vref.IsMember && groups.Length > 0 && List.isEmpty (List.last groups)
+                let getter = vref.IsMember && not vref.IsConstructor && groups.Length > 0 && List.isEmpty (List.last groups)
 
                 // the prelude's type parameters are found by matching its signature against FSharp.Core's
                 let actual =
@@ -1875,6 +1879,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 | "System.Int32"
                 | "System.StringSplitOptions" -> "i"
                 | "System.Collections.Generic.IEnumerable`1" -> "q"
+                | "System.ReadOnlySpan`1" -> "p"
                 | "System.Collections.Generic.IEqualityComparer`1" -> "e"
                 | "System.Collections.Generic.IComparer`1" -> "o"
                 | "System.Comparison`1"
@@ -2048,6 +2053,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             match this.ElementOf actual, this.ElementOf formal with
             | Some has, Some wants -> not (this.IsSequence actual) || this.Rebuilds(has, wants)
             | _ -> false
+        elif isAnyTupleTy g actual && isAnyTupleTy g formal then
+            List.exists2 (fun has wants -> this.Rebuilds(has, wants)) (snd (destAnyTupleTy g actual)) (snd (destAnyTupleTy g formal))
         else
             isFunTy g actual && isFunTy g formal && this.Rebuilds(rangeOfFunTy g actual, rangeOfFunTy g formal)
 
@@ -2057,7 +2064,22 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         let actual = if isByrefTy g actual then destByrefTy g actual else actual
 
         if not (this.IsSequence formal) then
-            if this.Rebuilds(actual, formal) then
+            if isAnyTupleTy g actual && this.Rebuilds(actual, formal) then
+                // `string array * int` where `seq<string> * int` is wanted: a new tuple of what each part becomes
+                let has = snd (destAnyTupleTy g actual)
+                let wants = snd (destAnyTupleTy g formal)
+
+                ir.Bind(
+                    value,
+                    fun tuple ->
+                        let parts =
+                            List.zip has wants
+                            |> List.mapi (fun i (has, wants) -> this.Adapt(WExpr.StructGet(tuple, i, layout.WType has), has, wants))
+
+                        let index = layout.TupleType(wants |> List.map layout.WType)
+                        WExpr.StructNew(index, parts, WType.Ref(index, true))
+                )
+            elif this.Rebuilds(actual, formal) then
                 let domain, has = destFunTy g actual
                 let wants = rangeOfFunTy g formal
                 let signature = layout.Signature(layout.WType domain, layout.WType has)
@@ -3687,7 +3709,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             let sourceType = this.TypeOf(env, source)
             let target = types[0]
             match layout.Shape target with
-            | _ when this.IsSequence target -> this.Adapt(value source, sourceType, target)
+            | _ when this.IsSequence target || this.Rebuilds(sourceType, target) -> this.Adapt(value source, sourceType, target)
             | Shape.Opaque
             | Shape.Object _ -> this.Box(sourceType, value source)
             | _ when layout.WType target = layout.WType sourceType -> value source
@@ -4096,7 +4118,13 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             this.Hole(hole, types.Head, value, m)
         | _ when (this.MethodModule(method, types)).IsSome ->
             this.LibraryMethod((this.MethodModule(method, types)).Value, method, types, result, values, m)
-        | "System.Object", "ToString", [ value ] -> printer.Text(m, types.Head, value)
+        | ("System.Object" | "System.ValueType"), "ToString", [ value ] -> printer.Text(m, types.Head, value)
+        // `x.CompareTo y` of a number or a string is `compare x y`
+        | ("System.SByte" | "System.Byte" | "System.Int16" | "System.UInt16" | "System.Int32" | "System.UInt32" | "System.Int64" | "System.UInt64" | "System.Char" | "System.Boolean" | "System.String"),
+          "CompareTo",
+          [ value; other ] ->
+            let ty = if isByrefTy g types.Head then destByrefTy g types.Head else types.Head
+            ops.Order(m, ty, value, other)
         | _, "Invoke", _ when (layout.DelegateTy types.Head).IsSome ->
             this.ApplyClosure(notTail env, values.Head, (layout.DelegateTy types.Head).Value, arguments.Tail)
         | "System.Object", "Equals", [ a; b ] -> ops.Equal(m, types.Head, a, b)
@@ -4194,7 +4222,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "System.Array", "Clear", [ array; start; count ] ->
             let element = destArrayTy g types[0]
             this.Library("ArrayModule", "fill", [ element ], [ array; start; count; defaultOf (layout.WType element) ])
-        | "System.Exception", "get_Message", [ exn ] -> WExpr.StructGet(exn, 1, stringType)
+        | _, "get_Message", [ exn ] when owner = "System.Exception" || Kind.constructed.ContainsKey owner ->
+            WExpr.StructGet(exn, 1, stringType)
         // a cause is computed and not kept: there is no `InnerException` to read it from
         | _, ".ctor", [ message; cause ] when Kind.constructed.ContainsKey owner && not (isStringTy g types[1]) ->
             andThen [ effect cause ] (newException (fst Kind.constructed[owner]) message)

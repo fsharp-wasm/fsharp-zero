@@ -40,6 +40,56 @@ module StringModule =
     let exists (f: char -> bool) (text: string) = ArrayModule.exists f (chars text)
     let forall (f: char -> bool) (text: string) = ArrayModule.forall f (chars text)
 
+/// A read-only span is the array it looks at: of a whole string without a copy, of a part of one a copy of that
+/// part, which nothing can tell from a view, as neither changes
+module Spans =
+    let AsSpan_s (text: string) = if isNull text then Array.zeroCreate<char> 0 else Wasm.asChars text
+
+    let AsSpan_si (text: string) (start: int) =
+        if isNull text && start = 0 then Array.zeroCreate<char> 0 else Wasm.asChars (text.Substring start)
+
+    let AsSpan_sii (text: string) (start: int) (length: int) =
+        if isNull text && start = 0 && length = 0 then Array.zeroCreate<char> 0
+        else Wasm.asChars (text.Substring(start, length))
+
+    let get_Length_ (span: 'T[]) = span.Length
+    let get_IsEmpty_ (span: 'T[]) = span.Length = 0
+
+    let private matches (span: 'T[]) (other: 'T[]) =
+        let mutable i = 0
+
+        while i < other.Length && span[i] = other[i] do
+            i <- i + 1
+
+        i = other.Length
+
+    let SequenceEqual_pp (span: 'T[]) (other: 'T[]) = span.Length = other.Length && matches span other
+    let StartsWith_pp (span: 'T[]) (start: 'T[]) = start.Length <= span.Length && matches span start
+
+    let IndexOf_px (span: 'T[]) (value: 'T) =
+        let mutable i = 0
+
+        while i < span.Length && span[i] <> value do
+            i <- i + 1
+
+        if i < span.Length then i else -1
+
+    let IndexOfAnyExcept_px (span: 'T[]) (value: 'T) =
+        let mutable i = 0
+
+        while i < span.Length && span[i] = value do
+            i <- i + 1
+
+        if i < span.Length then i else -1
+
+    let LastIndexOfAnyExcept_px (span: 'T[]) (value: 'T) =
+        let mutable i = span.Length - 1
+
+        while i >= 0 && span[i] = value do
+            i <- i - 1
+
+        i
+
 module Chars =
     let IsDigit_c (c: char) = c >= '0' && c <= '9'
     let IsControl_c (c: char) = c < ' ' || (c >= '\u007f' && c <= '\u009f')

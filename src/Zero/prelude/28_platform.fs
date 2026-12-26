@@ -335,3 +335,13 @@ module ArrayPools =
             Array.zeroCreate (if length = 0 then 0 else size)
 
     let Return_xx (_: ArrayPool<'T>) (_: 'T[]) (_: bool) = ()
+
+/// `Array.Parallel`: there is one thread, so one element after the other
+module Parallel =
+    let map (f: 'a -> 'b) (array: 'a[]) = ArrayModule.map f array
+    let mapi (f: int -> 'a -> 'b) (array: 'a[]) = ArrayModule.mapi f array
+    let iter (f: 'a -> unit) (array: 'a[]) = ArrayModule.iter f array
+    let iteri (f: int -> 'a -> unit) (array: 'a[]) = ArrayModule.iteri f array
+    let init (count: int) (f: int -> 'a) = ArrayModule.init count f
+    let choose (f: 'a -> 'b option) (array: 'a[]) = ArrayModule.choose f array
+    let collect (f: 'a -> 'b[]) (array: 'a[]) = ArrayModule.collect f array

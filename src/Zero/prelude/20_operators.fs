@@ -12,6 +12,7 @@ module Operators =
     let seq (source: Sequence<'a>) = source
 
     let defaultArg (value: 'a option) (fallback: 'a) = match value with Some x -> x | None -> fallback
+    let defaultIfNull (fallback: 'a) (value: 'a) = match box value with null -> fallback | _ -> value
     let defaultValueArg (value: 'a voption) (fallback: 'a) = match value with ValueSome x -> x | ValueNone -> fallback
     let fst (first: 'a, _: 'b) = first
     let snd (_: 'a, second: 'b) = second
@@ -240,6 +241,16 @@ module ValueOption =
     let count (option: 'a voption) = match option with ValueSome _ -> 1 | ValueNone -> 0
     let fold (f: 's -> 'a -> 's) (state: 's) option = match option with ValueSome x -> f state x | ValueNone -> state
     let toList (option: 'a voption) = match option with ValueSome x -> [ x ] | ValueNone -> []
+
+    let map2 (f: 'a -> 'b -> 'c) first second =
+        match first, second with
+        | ValueSome x, ValueSome y -> ValueSome(f x y)
+        | _ -> ValueNone
+
+    let map3 (f: 'a -> 'b -> 'c -> 'd) first second third =
+        match first, second, third with
+        | ValueSome x, ValueSome y, ValueSome z -> ValueSome(f x y z)
+        | _ -> ValueNone
     let toArray (option: 'a voption) = match option with ValueSome x -> [| x |] | ValueNone -> [||]
     let flatten (option: 'a voption voption) = match option with ValueSome x -> x | ValueNone -> ValueNone
 

@@ -292,6 +292,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | "System.Converter`2" -> curried [ args.Head ] args.Tail.Head
             | name when name.StartsWith "System.Func`" -> curried (List.take (args.Length - 1) args) (List.last args)
             | name when name.StartsWith "System.Action`" -> curried args g.unit_ty
+            // the delegate of an event: `IEvent<'T>` names it, though no value of it is made
+            | "Microsoft.FSharp.Control.FSharpHandler`1" -> curried [ g.obj_ty_ambivalent; args.Head ] g.unit_ty
             | name when name.StartsWith "Microsoft.FSharp.Core.OptimizedClosures.FSharpFunc`" ->
                 curried (List.take (args.Length - 1) args) (List.last args)
             | _ -> None
