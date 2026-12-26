@@ -50,6 +50,7 @@
     <Compile Include="Native/Native.fs" />
     <Compile Include="Frontend.fs" />
     <Compile Include="Engine.fs" />
+    <Compile Include="Loops.fs" />
     <Compile Include="Program.fs" />
 
     <None Include="wasi.mjs" CopyToOutputDirectory="PreserveNewest" />

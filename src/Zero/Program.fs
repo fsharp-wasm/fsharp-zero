@@ -171,6 +171,7 @@ let private build (options: Options) =
                 if options.Native then
                     Native.build options.Output compiler.GrowsOnly complete
                 else
+                    let complete = Loops.selfTail complete
                     write options.Output complete
 
                     if options.Wat then

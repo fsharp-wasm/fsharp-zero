@@ -11,7 +11,8 @@ is LLVM IR, ours included ([runtime.ll](../src/Zero/Native/runtime.ll)), and `cl
   immutable fields (list tails too: the compiler says that they are written only while a list is built). A function takes a parameter over when it gives it on, returns it, builds where it was, is called through a pointer,
   or makes a tail call that would otherwise leave something to drop.
 - **Reuse**: a match that takes apart a cell that nothing else holds moves the fields out instead of counting them, and keeps the cell for what it builds next of that size. Code written without mutation then writes in
-  place; when the data is shared, it is copied, with the same result.
+  place; when the data is shared, it is copied, with the same result. The library's `List.map`, `mapi`, `filter`, `choose`, `rev` and `append` walk their list by recursion and make each cell in the same function,
+  so a list that nothing else holds is mapped or filtered in its own cells.
 - **A function drops what it still holds** when it returns, calls on in its place, or lets an exception through. What was taken is null and costs nothing.
 - **Exceptions** are a flag that is looked at after each call that can raise one (which calls can is derived from the call graph). Leaving on an exception drops the frame like any other way out, so nothing is lost.
 - **The heap**: cells in classes of 16 bytes up to 512, cut from 256 KiB chunks, a freed cell handed out again first; larger objects from `malloc`. 8 bytes of header: count and type. Freeing is a loop, so a long list
@@ -65,7 +66,7 @@ It is off by default: if the prover is wrong, a checked program stops, and an un
 `ENGINES=native tests/zero/wasm/run.sh tests/zero/wasm/cases/*` compares each program with .NET and counts what is left at its end; with `FSZ_RC_CHECK=1` every cell comes from `malloc` and the program runs under
 valgrind, so that a use after a free fails the case. `FSZ_RC_STATS=1 ./app` prints what a program allocated, freed and left.
 
-2026-12-26: 73 of 75 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects. The other two need files.
+2026-12-26: 75 of 77 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects. The other two need files.
 A case that begins with `// native: reuses` also fails when no cell was reused ([reuse.fs](../tests/zero/wasm/cases/reuse.fs)).
 `// native: checked f` and `unchecked g` say whether a function still tests its indices ([proofs.fs](../tests/zero/wasm/cases/proofs.fs)). Of the `[<InPlace>]` promise: a loop through marked functions allocated 1 193 cells
 in 10 rounds and 1 193 in 10 000.
@@ -74,12 +75,15 @@ Best of three, 4 cores, wall time and largest resident set (Node 22.24, .NET 10 
 
 | | native | native, counting only | Node, WasmGC | .NET 10 |
 | --- | --- | --- | --- | --- |
-| binary trees, depth 18 | **0.37 s**, 18 MB | 0.54 s | 0.44 s, 86 MB | 0.87 s, 289 MB |
-| a list of 1000 mapped 30000 times by recursion | **0.10 s**, 13 MB | 0.23 s | 0.19 s, 59 MB | 0.42 s, 273 MB |
-| persistent search tree, 1 million inserts | **0.95 s**, 47 MB | 1.3 s | 1.67 s, 182 MB | 2.10 s, 307 MB |
-| short-lived lists through `List.map`, `filter`, `fold` | **0.07 s**, 13 MB | 0.08 s | 0.10 s, 60 MB | 0.17 s, 274 MB |
+| binary trees, depth 18 | **0.37 s**, 18 MB | 0.54 s | 0.41 s, 86 MB | 0.87 s, 289 MB |
+| a list of 1000 mapped 30000 times by recursion | **0.10 s**, 13 MB | 0.23 s | 0.18 s, 59 MB | 0.42 s, 273 MB |
+| persistent search tree, 1 million inserts | **0.95 s**, 47 MB | 1.3 s | 1.51 s, 182 MB | 2.10 s, 307 MB |
+| a list of 1000 through the library's `List.map` and `filter`, 30000 times | **0.32 s**, 13 MB | 0.54 s | 0.32 s, 76 MB | 0.59 s, 274 MB |
+| short-lived lists through `List.map`, `filter`, `fold` | **0.05 s**, 13 MB | 0.08 s | 0.10 s, 60 MB | 0.17 s, 274 MB |
 
-The mapped list and the tree allocate 10 070 and 1 000 067 cells where they allocated 30 and 26 million: the rest is reused. Four small programs, not a benchmark suite.
+The list mapped by recursion, the tree and the list through the library allocate 10 070, 1 000 067 and 121 068 cells where they allocated 30, 26 and 60 million: the rest is reused. Five small programs, not a benchmark suite.
+
+In the WebAssembly module a function that calls itself in tail position is a loop ([Loops.fs](../src/Zero/Loops.fs)): the engines run it faster than the tail call (the library row in Node: 0.37 s with `return_call`, 0.32 s as a loop).
 
 ## Limits
 
@@ -87,14 +91,14 @@ The mapped list and the tree allocate 10 070 and 1 000 067 cells where they allo
 - **The host**: standard input and output, arguments and the environment are there. Files are not: `fsz build --native` names what is missing.
 - **One thread**; the counts are not atomic.
 - Recursion that is not in tail position is bounded by the native stack.
-- **Reuse needs the match and the construction in one function.** `List.map` and its neighbours walk the list with `for` and build it in another function, so they allocate anew; recursion written by hand reuses.
+- **Reuse needs the match and the construction in one function.** The list functions named above are written so; the others (`collect`, `map2`, `partition`, ...) and those of `Seq`, `Map` and `Set` allocate anew.
   A record updated with `{ r with ... }` is not reused either. Records and tuples are objects.
 - Recursion that builds behind the call (`x + 1 :: inc rest`) is as deep as the list; in Node and Wasmtime, not natively, ten thousand elements exhaust the stack.
 
 ## Next, in the order of what is expected to pay
 
 1. ~~Borrowed parameters, inferred.~~ done 2026-12-26
-2. ~~Reuse.~~ done 2026-12-26 within a function; next: through inlining, so that the library's `map` reuses too.
+2. ~~Reuse.~~ done 2026-12-26 within a function, and in the library's main list functions; next: through inlining, so that reuse crosses a call.
 3. **Proofs instead of counts and checks**: ~~an index proven by a [contract](lean.md) needs no bounds check~~ done 2026-12-26 (`--trust-proofs`); open: where a value is known to be unshared, no counting.
 4. **Regions, inferred**: what does not outlive a call goes on the stack or into an arena that is freed at once.
 5. **Cycles, by type**: only types that can be part of one (through something mutable) are candidates of a trial deletion; the others never pay. In [`.fsz`](language.md) immutable data cannot form one.
