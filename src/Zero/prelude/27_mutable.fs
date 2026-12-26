@@ -527,6 +527,8 @@ module Deferreds =
         | None ->
             let value = deferred.Make()
             deferred.Done <- Some value
+            // as .NET does: what the factory captured is not needed again, and it may be what holds this
+            deferred.Make <- Unchecked.defaultof<_>
             value
 
     let get_IsValueCreated_ (deferred: Deferred<'T>) = OptionModule.isSome deferred.Done

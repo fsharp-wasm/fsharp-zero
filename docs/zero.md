@@ -6,9 +6,9 @@ Dated 2026-12-22. Measured on linux-x64 in one cloud container; nothing here was
 
 - F# 11 and later, improved, and compatible: a valid F# program keeps its meaning.
 - No C# and **no .NET**. The libraries are our own (`fsharp-wasm-core` and its siblings).
-- Output: WebAssembly GC. Native ahead-of-time code is that module precompiled, until there is a native backend with our own garbage collector (design to come from the maintainer).
+- Output: WebAssembly GC, and native programs through LLVM IR with our own memory management ([memory.md](memory.md), from 2026-12-26).
 - Beside the current solution, which stays as it is until this one passes what it passes. `fsharp-wasm` with Fable 6 is an option while the compiler is hosted on .NET, if it gives smaller or faster output.
-- Lean features, dependent types among them ([lean.md](lean.md)). Later: LLVM bitcode as a further target.
+- Lean features, dependent types among them ([lean.md](lean.md)). The language on top of F#: [language.md](language.md).
 
 ## The way there: the compiler compiles itself
 
@@ -42,7 +42,7 @@ Each step keeps what works working.
 | 5 | Primitive types from our core instead of .NET reference assemblies | the core checks without .NET references | open |
 | 6 | WasmGC from the typed tree | differential against the Fable path on the 20 suites | started: `fsz`, gated against .NET |
 | 7 | Stages 1 and 2 | byte-identical stage 3 | open |
-| 8 | Native: Wasmtime precompile; then our own collector and LLVM bitcode | measured on real programs | open |
+| 8 | Native: our own memory management, through LLVM IR | `ENGINES=native tests/zero/wasm/run.sh` under valgrind; [memory.md](memory.md) | started 2026-12-26 |
 
 ## fsz: WasmGC from the typed tree
 
@@ -73,7 +73,8 @@ Gates (2026-12-25, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 63 of 63 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 64 of 64 |
+| `ENGINES=native FSZ_RC_CHECK=1 tests/zero/wasm/run.sh tests/zero/wasm/cases/*` | the same as native programs, under valgrind; nothing left allocated | 50 of 52 (two need files) |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
@@ -97,8 +98,8 @@ Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`
 
 ### Towards compiling itself
 
-`tests/zero/self.sh` asks `fsz check` about everything fsz is made of: the compiler without the interactive shell, the IR of `fsharp-wasm` and `src/Zero`. 2026-12-25, 406 files: the front end checks them all,
-and the back end names 235 kinds of gaps at 353 places (344 at 748 that morning, before values of signature files were found under any spelling of their types, structs with a constructor were laid out and formats could be
+`tests/zero/self.sh` asks `fsz check` about everything fsz is made of: the compiler without the interactive shell, the IR of `fsharp-wasm` and `src/Zero`. 2026-12-26, 409 files: the front end checks them all,
+and the back end names 237 kinds of gaps at 357 places (344 at 748 that morning, before values of signature files were found under any spelling of their types, structs with a constructor were laid out and formats could be
 values). The most frequent: `typeof` and `%A` of a function (20 each), events (13) and spans (15). The diagnostic texts of `FSStrings.resx` are still read by reflection (`Utilities/sr.fs`) and need
 a form without it.
 

@@ -4,6 +4,8 @@
 # A file of `rejected/` must not build; its first line says what fsz has to report.
 #
 #   tests/zero/wasm/run.sh [case]...      needs ./build/build.sh -c Release once, Node 22+, and Wasmtime if on PATH
+# `ENGINES=native` runs the cases as native programs instead (needs clang), and says what each leaves allocated;
+# with `FSZ_RC_CHECK=1` also under valgrind, so that a reference counted wrong fails the case
 set -uo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -40,6 +42,7 @@ fresh() { rm -rf "$out/$1.work" && mkdir "$out/$1.work" && cd "$out/$1.work"; }
 
 engines=(node)
 command -v wasmtime >/dev/null && engines+=(wasmtime)
+[ -n "${ENGINES:-}" ] && read -ra engines <<<"$ENGINES"
 
 . "$here/projects.sh"
 cases=("$@")
@@ -75,7 +78,15 @@ $(head -3 "$out/$name.fsz")"
         (fresh "$name" && "$dotnet" "$out/$name.dll" "${arguments[@]}" <"$out/stdin" >"$out/$name.net"; exit $?) 2>/dev/null
         expected=$?
         for engine in "${engines[@]}"; do
-            (fresh "$name" && FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" "${arguments[@]}" <"$out/stdin" >"$out/$name.$engine" 2>"$out/$name.$engine.err")
+            if [ "$engine" = native ]; then
+                if ! "$dotnet" "$fsz" build --native "${sources[@]}" -o "$out/$name.exe" >"$out/$name.native.err" 2>&1; then
+                    problem="native: $(grep -m3 -E 'error|Exception|fsz:' "$out/$name.native.err" | cut -c1-300)"
+                    break
+                fi
+                (fresh "$name" && FSZ_RC_STATS=1 ${FSZ_RC_CHECK:+valgrind --error-exitcode=99 --leak-check=no -q} "$out/$name.exe" "${arguments[@]}" <"$out/stdin" >"$out/$name.$engine" 2>"$out/$name.$engine.err"; exit $?) 2>/dev/null
+            else
+                (fresh "$name" && FSZ_ENGINE=$engine "$dotnet" "$fsz" run "$out/$name.wasm" "${arguments[@]}" <"$out/stdin" >"$out/$name.$engine" 2>"$out/$name.$engine.err")
+            fi
             actual=$?
             if [ $actual -ne $expected ] || ! cmp -s "$out/$name.net" "$out/$name.$engine"; then
                 problem="$engine: exit $actual (.NET $expected)
@@ -92,7 +103,8 @@ $(grep -m3 -i error "$out/$name.$engine.err")"
         if [[ $case == */rejected/* ]]; then
             printf '  ok    %-20s rejected\n' "$name"
         else
-            printf '  ok    %-20s %6s bytes\n' "$name" "$(stat -c %s "$out/$name.wasm")"
+            left=$([ -f "$out/$name.native" ] && sed -n 's/^rc: .*freed, \([0-9]*\) live$/\1 live/p' "$out/$name.native.err")
+            printf '  ok    %-20s %6s bytes  %s\n' "$name" "$(stat -c %s "$out/$name.wasm")" "$left"
         fi
     else
         failed=$((failed + 1))

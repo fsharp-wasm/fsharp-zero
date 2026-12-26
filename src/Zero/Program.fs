@@ -1,4 +1,5 @@
 /// fsz build <file.fs>... [-o app.wasm] [--wat]
+/// fsz build --native <file.fs>... [-o app]     a native program with our own memory management, through LLVM
 /// fsz check <file.fs>...      everything the back end cannot compile yet, most frequent first
 /// fsz dump  <file.fs>...      the typed tree the back end sees, one binding after the other
 /// fsz run   <app.wasm>        on Wasmtime or Node
@@ -17,10 +18,11 @@ type private Options =
         Sources: string list
         Output: string
         Wat: bool
+        Native: bool
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run [--dir <directory>]... <app.wasm> [argument]..."
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz build --native <file.fs>... [-o <app>]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run [--dir <directory>]... <app.wasm> [argument]..."
     2
 
 let rec private parse (options: Options) (arguments: string list) =
@@ -28,6 +30,7 @@ let rec private parse (options: Options) (arguments: string list) =
     | [] when not options.Sources.IsEmpty -> Some options
     | "-o" :: path :: rest -> parse { options with Output = path } rest
     | "--wat" :: rest -> parse { options with Wat = true } rest
+    | "--native" :: rest -> parse { options with Native = true } rest
     | source :: rest when not (source.StartsWith "-") ->
         parse
             { options with
@@ -130,12 +133,15 @@ let private build (options: Options) =
 
             match complete with
             | Some complete when not compiler.HasGuards || guard program ->
-                write options.Output complete
+                if options.Native then
+                    Native.build options.Output complete
+                else
+                    write options.Output complete
 
-                if options.Wat then
-                    File.WriteAllText(Path.ChangeExtension(options.Output, ".wat"), WasmGc.Emit.Wat.moduleToWat complete)
+                    if options.Wat then
+                        File.WriteAllText(Path.ChangeExtension(options.Output, ".wat"), WasmGc.Emit.Wat.moduleToWat complete)
 
-                0
+                    0
             | _ -> 1
         with Unsupported(what, range) ->
             eprintfn "%s(%d,%d): fsz does not compile yet: %s" range.FileName range.StartLine (range.StartColumn + 1) what
@@ -209,12 +215,15 @@ let main argv =
             parse
                 {
                     Sources = []
-                    Output = "app.wasm"
+                    Output = ""
                     Wat = false
+                    Native = false
                 }
                 rest
         with
-        | Some options -> build options
+        | Some options ->
+            let output = if options.Native then "app" else "app.wasm"
+            build (if options.Output = "" then { options with Output = output } else options)
         | None -> usage ()
     | "check" :: (_ :: _ as sources) -> check sources
     | "dump" :: (_ :: _ as sources) -> dump sources

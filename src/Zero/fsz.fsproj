@@ -43,11 +43,15 @@
     <Compile Include="Prover.fs" />
     <Compile Include="Contracts.fs" />
     <Compile Include="Compile.fs" />
+    <Compile Include="Native/Ownership.fs" />
+    <Compile Include="Native/Llvm.fs" />
+    <Compile Include="Native/Native.fs" />
     <Compile Include="Frontend.fs" />
     <Compile Include="Engine.fs" />
     <Compile Include="Program.fs" />
 
     <None Include="wasi.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Native/runtime.ll" CopyToOutputDirectory="PreserveNewest" Link="native/runtime.ll" />
     <!-- the base library of compiled programs: F# source, compiled together with every program -->
     <None Include="prelude/*.fs" CopyToOutputDirectory="PreserveNewest" LinkBase="prelude" />
     <!-- what our own core library already has is compiled from there -->
