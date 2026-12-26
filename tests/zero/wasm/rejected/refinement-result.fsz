@@ -1,0 +1,7 @@
+// expect: cannot prove the promise `r > x`
+module Demo
+
+let next (x: int) : (r: int when r > x) = x + 1
+
+[<EntryPoint>]
+let main _ = next 1

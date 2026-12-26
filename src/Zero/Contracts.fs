@@ -52,7 +52,11 @@ let private entityOf (v: Val) =
     | Parent entity -> fullName entity
     | ParentNone -> ""
 
-let private isContractLibrary (v: Val) = entityOf v = "FSharp.Zero.Contracts"
+/// the functions `when` in a signature stands for, which a proven program does not run
+let isRefinement (v: Val) = entityOf v = "FSharp.Zero.Refinements"
+
+let private isContractLibrary (v: Val) =
+    isRefinement v || entityOf v = "FSharp.Zero.Contracts"
 
 let private isCore (v: Val) =
     (entityOf v).StartsWith("Microsoft.FSharp", StringComparison.Ordinal)

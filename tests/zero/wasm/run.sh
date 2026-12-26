@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Differential test of fsz: every case runs on .NET and as WebAssembly GC, and stdout and the exit code must agree.
 # A case is a file, a directory of files compiled in the order of their names (signatures ahead), or a project file.
+# A case in `.fsz` runs on .NET through the same compiler, with the library its `when` clauses stand for.
 # A file of `rejected/` must not build; its first line says what fsz has to report.
 #
 #   tests/zero/wasm/run.sh [case]...      needs ./build/build.sh -c Release once, Node 22+, and Wasmtime if on PATH
@@ -52,11 +53,13 @@ failed=0
 
 for case in "${cases[@]}"; do
     name=$(basename "$case")
-    name=${name%.fs} name=${name%.fsproj}
+    name=${name%.fs} name=${name%.fsz} name=${name%.fsproj}
     sources=("$case")
     # a directory: its files in the order of their names, each after its signature
     [ -d "$case" ] && { sources=(); for f in "$case"/*.fs; do [ -f "${f}i" ] && sources+=("${f}i"); sources+=("$f"); done; }
     [[ $case == *.fsproj ]] && mapfile -t sources < <(project_sources "$case")
+    oracle=()
+    [[ $case == *.fsz ]] && oracle=("$root/src/Zero/prelude/31_refinements.fs")
     problem=
 
     if [[ $case == */rejected/* ]]; then
@@ -68,7 +71,7 @@ for case in "${cases[@]}"; do
             problem="expected: $expected
 $(head -3 "$out/$name.fsz")"
         fi
-    elif ! "$dotnet" "$fsc" "@$out/fsc.rsp" "${sources[@]}" -o:"$out/$name.dll" >"$out/$name.fsc" 2>&1; then
+    elif ! "$dotnet" "$fsc" "@$out/fsc.rsp" "${oracle[@]}" "${sources[@]}" -o:"$out/$name.dll" >"$out/$name.fsc" 2>&1; then
         problem="fsc: $(grep -m3 error "$out/$name.fsc")"
     elif ! "$dotnet" "$fsz" build "${sources[@]}" -o "$out/$name.wasm" >"$out/$name.fsz" 2>&1; then
         problem="fsz: $(head -3 "$out/$name.fsz")"

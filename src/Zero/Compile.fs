@@ -125,6 +125,29 @@ let rec private strip (e: Expr) =
     | Expr.DebugPoint(_, inner) -> strip inner
     | _ -> e
 
+/// whether two function types take something else somewhere: what F# coerces a whole function for
+let rec private takesOther (g: TcGlobals) (toType: TType) (fromType: TType) : bool =
+    isFunTy g toType
+    && isFunTy g fromType
+    && (not (typeEquiv g (domainOfFunTy g toType) (domainOfFunTy g fromType))
+        || takesOther g (rangeOfFunTy g toType) (rangeOfFunTy g fromType))
+
+/// `f 3` where `f` takes an `obj`: F# coerces the function, not the argument.  The arguments a function coerced from
+/// `fromType` to `toType` is given, each coerced to what the function takes, and the two types of what is left
+let rec private widened (g: TcGlobals) (m: range) (toType: TType) (fromType: TType) (arguments: Expr list) =
+    match arguments with
+    | argument :: rest when isFunTy g toType && isFunTy g fromType ->
+        let given, toRange = destFunTy g toType
+        let taken, fromRange = destFunTy g fromType
+
+        let argument =
+            if typeEquiv g given taken then argument
+            else mkCoerceExpr (argument, taken, m, given)
+
+        let rest, toLeft, fromLeft = widened g m toRange fromRange rest
+        argument :: rest, toLeft, fromLeft
+    | _ -> arguments, toType, fromType
+
 let rec private stripCoerce (e: Expr) =
     match strip e with
     | Expr.Op(TOp.Coerce, _, [ e ], _) -> stripCoerce e
@@ -2941,12 +2964,20 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     member private this.Application(env: Env, f: Expr, typeArguments: TType list, arguments: Expr list, m: range) : WExpr =
         match strip f with
         // a generic function value instantiated and coerced to its type: `printfn` comes this way
-        | Expr.Op(TOp.Coerce, _, [ inner ], _) when typeArguments.IsEmpty ->
-            this.Application(env, inner, [], arguments, m)
+        | Expr.Op(TOp.Coerce, [ toType; fromType ], [ inner ], _) when typeArguments.IsEmpty ->
+            match widened g m toType fromType arguments with
+            // a partial application is a function that takes other things still: coerced in its turn
+            | arguments, toLeft, fromLeft when takesOther g toLeft fromLeft ->
+                let applied = mkApps g ((inner, tyOfExpr g inner), [], arguments, m)
+                this.Expr(env, mkCoerceExpr (applied, toLeft, m, fromLeft))
+            | arguments, _, _ -> this.Application(env, inner, [], arguments, m)
         | Expr.App(inner, _, innerTypes, innerArguments, _) when typeArguments.IsEmpty ->
             this.Application(env, inner, innerTypes, innerArguments @ arguments, m)
         | Expr.Val(vref, flags, _) ->
             match vref.LogicalName, arguments with
+            // a refinement is proven before this: nothing of it runs, and what it wraps stays in tail position
+            | "requires", [ _ ] when Contracts.isRefinement vref.Deref -> unitValue
+            | "ensures", [ _; result ] when Contracts.isRefinement vref.Deref -> this.Expr(env, result)
             // `OptimizedClosures`: the function itself, with all its arguments
             | "Invoke", target :: rest when (layout.DelegateTy(this.TypeOf(env, target))).IsSome ->
                 let parts =
@@ -3619,6 +3650,23 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | TOp.TryFinally _, [ Thunk(_, body); Thunk(_, final) ] ->
             let body = value body
             WExpr.TryCatch(body, None, Some(value final), resultType ())
+        // the same as a value: `let f' = f in fun x -> f' (x :> obj)`
+        | TOp.Coerce, [ source ] when takesOther g types[0] types[1] ->
+            let toDomain, toRange = destFunTy g types[0]
+            let fromDomain, fromRange = destFunTy g types[1]
+            let f, fe = mkCompGenLocal m "coerced" types[1]
+            let x, xe = mkCompGenLocal m "given" toDomain
+            let given =
+                if typeEquiv g toDomain fromDomain then xe
+                else mkCoerceExpr (xe, fromDomain, m, toDomain)
+
+            let applied = mkApps g ((fe, types[1]), [], [ given ], m)
+
+            let body =
+                if typeEquiv g toRange fromRange then applied
+                else mkCoerceExpr (applied, toRange, m, fromRange)
+
+            this.Expr(env, mkCompGenLet m f source (mkLambda m x (body, toRange)))
         | TOp.Coerce, [ source ] ->
             let sourceType = this.TypeOf(env, source)
             let target = types[0]

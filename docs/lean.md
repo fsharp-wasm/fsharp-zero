@@ -139,6 +139,8 @@ contract-off-by-one.fs(29,30): error: cannot prove `0 <= i && i < items.Length`,
 
 Tests: `tests/zero/wasm/cases/contracts.fs` (proven, and the same output as .NET), `tests/zero/wasm/rejected/contract-*.fs` (off by one, the overflow of a sum, a mutable index, a broken promise, a function passed on, an override).
 
+In a `.fsz` file the same is written in the signature, `(i: int when 0 <= i)`, and nothing of it runs: [language.md](language.md).
+
 ## Next, in this order
 
 1. **Indexed types**: the length as part of the type (`Vector<n>`), and contracts on data (a record whose fields satisfy a condition).

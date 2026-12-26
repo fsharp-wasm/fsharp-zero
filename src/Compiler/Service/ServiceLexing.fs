@@ -377,6 +377,8 @@ module internal TokenClassifications =
         | VAL
         | INLINE
         | WHEN
+        | REFINE
+        | RESULT_COLON
         | WHILE
         | WHILE_BANG
         | IF_BANG
@@ -1466,7 +1468,9 @@ type FSharpToken =
         | COLON_QMARK -> FSharpTokenKind.ColonQuestionMark
         | COLON_EQUALS -> FSharpTokenKind.ColonEquals
         | SEMICOLON -> FSharpTokenKind.Semicolon
-        | WHEN -> FSharpTokenKind.When
+        | WHEN
+        | REFINE -> FSharpTokenKind.When
+        | RESULT_COLON -> FSharpTokenKind.Colon
         | WHILE -> FSharpTokenKind.While
         | WHILE_BANG -> FSharpTokenKind.WhileBang
         | IF_BANG -> FSharpTokenKind.IfBang

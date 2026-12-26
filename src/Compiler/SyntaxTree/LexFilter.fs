@@ -592,6 +592,14 @@ type PositionWithColumn =
     val Column: int
     new (position: Position, column: int) = { Position = position; Column = column }
 
+/// how far a parameter or result has been read, as far as a `when` after it depends on it
+[<RequireQualifiedAccess; Struct>]
+type private Segment =
+    | Start
+    | Named
+    | Typing
+    | Other
+
 //----------------------------------------------------------------------------
 // build a LexFilter
 //--------------------------------------------------------------------------*)
@@ -2794,6 +2802,90 @@ type LexFilterImpl (
                  delayToken(pool.UseLocation(ctxtToken, OBLOCKBEGIN))
 
     //----------------------------------------------------------------------------
+    // `.fsz`: refinements.  `when` after `(name: type` is a condition, and the `:` of `: (name: type` names a result
+    //--------------------------------------------------------------------------
+
+    // What has been read of each open parenthesis since its start or its last comma, the innermost first, with how
+    // many brackets are open inside it (a comma there separates no parameters)
+    let mutable segments: struct (Segment * int) list = []
+    let mutable refines = ValueNone
+
+    let isFsz () =
+        match refines with
+        | ValueSome isFsz -> isFsz
+        | ValueNone ->
+            let file = FSharp.Compiler.Text.FileIndex.fileOfFileIndex lexbuf.StartPos.FileIndex
+            let isFsz = file.EndsWith(".fsz", System.StringComparison.OrdinalIgnoreCase)
+            refines <- ValueSome isFsz
+            isFsz
+
+    /// the next `count` tokens, without moving: looking ahead leaves the position the parser reads alone
+    let lookAhead (count: int) =
+        let startPos, endPos = lexbuf.StartPos, lexbuf.EndPos
+        let tokens = Array.init count (fun _ -> popNextTokenTup ())
+
+        for i in count - 1 .. -1 .. 0 do
+            delayToken tokens[i]
+
+        lexbuf.StartPos <- startPos
+        lexbuf.EndPos <- endPos
+        tokens |> Array.map (fun tokenTup -> tokenTup.Token)
+
+    /// F#'s own `when` here starts with a type variable
+    let conditionFollows () =
+        match lookAhead 1 with
+        | [| QUOTE | INFIX_AT_HAT_OP _ | DEFAULT |] -> false
+        | _ -> true
+
+    /// `(name:` is no type, so after a `:` it can only name a result
+    let namedResultFollows () =
+        match lookAhead 3 with
+        | [| LPAREN; IDENT _; COLON |] -> true
+        | _ -> false
+
+    let refine (token: token) =
+        let at segment depth rest = segments <- struct (segment, depth) :: rest
+
+        match token, segments with
+        | _ when not (isFsz ()) -> token
+        | COLON, _ when namedResultFollows () -> RESULT_COLON
+        // what the offside rule inserts is not of the source
+        | (OBLOCKBEGIN | OBLOCKSEP | OBLOCKEND _ | OBLOCKEND_COMING_SOON | OBLOCKEND_IS_HERE | ODECLEND _ | OEND), _ -> token
+        | LPAREN, _ ->
+            at Segment.Start 0 segments
+            token
+        | RPAREN, _ :: struct (outer, depth) :: rest ->
+            at (if outer = Segment.Typing then outer else Segment.Other) depth rest
+            token
+        | RPAREN, _ :: rest ->
+            segments <- rest
+            token
+        | _, [] -> token
+        | (LBRACK | LBRACK_BAR | LBRACE _ | LESS true), struct (segment, depth) :: rest ->
+            at segment (depth + 1) rest
+            token
+        | (RBRACK | BAR_RBRACK | RBRACE _ | GREATER true), struct (segment, depth) :: rest ->
+            at segment (depth - 1) rest
+            token
+        | (COMMA | GREATER_RBRACK), struct (_, 0) :: rest ->
+            at Segment.Start 0 rest
+            token
+        | QMARK, _ -> token
+        | WHEN, struct (Segment.Typing, depth) :: rest ->
+            at Segment.Other depth rest
+            if conditionFollows () then REFINE else token
+        | _, struct (segment, depth) :: rest ->
+            let next =
+                match segment, token with
+                | Segment.Start, IDENT _ -> Segment.Named
+                | Segment.Named, COLON -> Segment.Typing
+                | Segment.Typing, _ -> Segment.Typing
+                | _ -> Segment.Other
+
+            at next depth rest
+            token
+
+    //----------------------------------------------------------------------------
     // Part VI. Publish the new lexer function.
     //--------------------------------------------------------------------------
 
@@ -2804,7 +2896,7 @@ type LexFilterImpl (
             let _firstTokenTup = peekInitial()
             ()
 
-        hwTokenFetch true
+        refine (hwTokenFetch true)
 
 // LexFilterImpl does the majority of the work for offsides rules and other magic.
 // LexFilter just wraps it with light post-processing that introduces a few more 'coming soon' symbols, to

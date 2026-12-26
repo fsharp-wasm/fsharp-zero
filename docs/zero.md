@@ -73,7 +73,7 @@ Gates (2026-12-25, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 64 of 64 |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 69 of 69 |
 | `ENGINES=native FSZ_RC_CHECK=1 tests/zero/wasm/run.sh tests/zero/wasm/cases/*` | the same as native programs, under valgrind; nothing left allocated | 50 of 52 (two need files) |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
@@ -99,7 +99,7 @@ Since 2026-12-24 (the maintainer: the libraries are to be those of `fsharp-wasm`
 ### Towards compiling itself
 
 `tests/zero/self.sh` asks `fsz check` about everything fsz is made of: the compiler without the interactive shell, the IR of `fsharp-wasm` and `src/Zero`. 2026-12-26, 409 files: the front end checks them all,
-and the back end names 237 kinds of gaps at 357 places (344 at 748 that morning, before values of signature files were found under any spelling of their types, structs with a constructor were laid out and formats could be
+and the back end names 236 kinds of gaps at 367 places (344 at 748 that morning, before values of signature files were found under any spelling of their types, structs with a constructor were laid out and formats could be
 values). The most frequent: `typeof` and `%A` of a function (20 each), events (13) and spans (15). The diagnostic texts of `FSStrings.resx` are still read by reflection (`Utilities/sr.fs`) and need
 a form without it.
 

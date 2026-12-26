@@ -1,0 +1,9 @@
+// expect: cannot prove `0 <= i`, which `get` requires
+module Demo
+
+let get (items: int[]) (i: int when 0 <= i) = items[i]
+
+let pick (items: int[]) (n: int) = get items n
+
+[<EntryPoint>]
+let main _ = pick [| 1 |] 0
