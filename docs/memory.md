@@ -66,7 +66,7 @@ It is off by default: if the prover is wrong, a checked program stops, and an un
 `ENGINES=native tests/zero/wasm/run.sh tests/zero/wasm/cases/*` compares each program with .NET and counts what is left at its end; with `FSZ_RC_CHECK=1` every cell comes from `malloc` and the program runs under
 valgrind, so that a use after a free fails the case. `FSZ_RC_STATS=1 ./app` prints what a program allocated, freed and left.
 
-2026-12-26: 68 of 70 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects, except `events` and `rec-values`, which build cycles. The other two need files.
+2026-12-27: 71 of 73 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects, except `events` and `rec-values`, which build cycles. The other two need files.
 A case that begins with `// native: reuses` also fails when no cell was reused ([reuse.fs](../tests/zero/wasm/cases/reuse.fs)).
 `// native: checked f` and `unchecked g` say whether a function still tests its indices ([proofs.fs](../tests/zero/wasm/cases/proofs.fs)). Of the `[<InPlace>]` promise: a loop through marked functions allocated 1 193 cells
 in 10 rounds and 1 193 in 10 000.

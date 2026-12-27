@@ -64,6 +64,11 @@
       Link="prelude/13_parse.fs"
     />
     <None
+      Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Text/Unicode.fs"
+      CopyToOutputDirectory="PreserveNewest"
+      Link="prelude/18_unicode.fs"
+    />
+    <None
       Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Collections/Map.fs"
       CopyToOutputDirectory="PreserveNewest"
       Link="prelude/14_map.fs"

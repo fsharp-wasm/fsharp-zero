@@ -25,6 +25,8 @@ type Dictionary<'K, 'V> =
       /// None for the structural equality and hash of the key, which then cost no call through a comparer
       Comparer: System.Collections.Generic.IEqualityComparer<'K> option }
 
+type ConditionalWeakTable<'K, 'V> = { Entries: Dictionary<'K, 'V> }
+
 type HashSet<'T> = { Table: Dictionary<'T, unit> }
 
 type Queue<'T> =
@@ -195,6 +197,11 @@ module HashIdentity =
             member _.Equals(a, b) = a = b
             member _.GetHashCode a = hash a }
 
+    let Reference<'T> : System.Collections.Generic.IEqualityComparer<'T> =
+        { new System.Collections.Generic.IEqualityComparer<'T> with
+            member _.Equals(a, b) = System.Object.ReferenceEquals(box a, box b)
+            member _.GetHashCode a = Wasm.identityHash a }
+
     let FromFunctions (hashOf: 'T -> int) (same: 'T -> 'T -> bool) : System.Collections.Generic.IEqualityComparer<'T> =
         { new System.Collections.Generic.IEqualityComparer<'T> with
             member _.Equals(a, b) = same a b
@@ -206,6 +213,31 @@ module ComparisonIdentity =
             member _.Compare(a, b) = order a b }
 
     let Structural<'T when 'T: comparison> : System.Collections.Generic.IComparer<'T> = FromFunction compare
+
+/// `Comparer<'T>.Create`
+module Comparers =
+    let Create_f (order: 'T -> 'T -> int) = ComparisonIdentity.FromFunction order
+    let Compare_xx (comparer: System.Collections.Generic.IComparer<'T>) (a: 'T) (b: 'T) = comparer.Compare(a, b)
+
+/// the two ordinal comparers of `System.StringComparer`: equality, hash and order
+module StringComparers =
+    let private make (same: string -> string -> bool) (hashOf: string -> int) (order: string -> string -> int) =
+        { new System.Collections.Generic.IEqualityComparer<string> with
+            member _.Equals(a, b) = same a b
+            member _.GetHashCode a = hashOf a
+          interface System.Collections.Generic.IComparer<string> with
+            member _.Compare(a, b) = order a b }
+
+    let private ordinal = make (=) hash compare
+
+    let private upper (text: string) =
+        if isNull text then text else text.ToUpperInvariant()
+
+    let private ordinalIgnoreCase =
+        make (fun a b -> upper a = upper b) (fun a -> hash (upper a)) (fun a b -> compare (upper a) (upper b))
+
+    let get_Ordinal_ () = ordinal
+    let get_OrdinalIgnoreCase_ () = ordinalIgnoreCase
 
 module Dictionaries =
     let private empty (capacity: int) comparer : Dictionary<'K, 'V> =
@@ -406,6 +438,28 @@ module Dictionaries =
     let get_Keys_ (table: Dictionary<'K, 'V>) = Sequences.ofList (collect table (fun e -> e.Key))
     let get_Values_ (table: Dictionary<'K, 'V>) = Sequences.ofList (collect table (fun e -> e.Value))
 
+    /// `Dictionary(source)`: a copy, with the default comparer
+    let New_x (source: Dictionary<'K, 'V>) : Dictionary<'K, 'V> =
+        let table = New_i (get_Count_ source)
+
+        for entry in items source do
+            TryAdd_xx table entry.Key entry.Value |> ignore
+
+        table
+
+/// .NET's `ConditionalWeakTable`: values by the identity of their keys.  Nothing here is weak: an entry lives as long as
+/// the table does
+module ConditionalWeakTables =
+    let New_ () : ConditionalWeakTable<'K, 'V> = { Entries = Dictionaries.New_e HashIdentity.Reference }
+    let TryGetValue_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (value: 'V ref) = Dictionaries.TryGetValue_xx table.Entries key value
+    let Add_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (value: 'V) = Dictionaries.Add_xx table.Entries key value
+    let TryAdd_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (value: 'V) = Dictionaries.TryAdd_xx table.Entries key value
+    let AddOrUpdate_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (value: 'V) = Dictionaries.set_Item_xx table.Entries key value
+    let Remove_x (table: ConditionalWeakTable<'K, 'V>) (key: 'K) = Dictionaries.Remove_x table.Entries key
+    let GetValue_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (make: 'K -> 'V) = Dictionaries.GetOrAdd_xf table.Entries key make
+    let Clear_ (table: ConditionalWeakTable<'K, 'V>) = Dictionaries.Clear_ table.Entries
+    let items (table: ConditionalWeakTable<'K, 'V>) = Dictionaries.items table.Entries
+
 module HashSets =
     let New_ () : HashSet<'T> = { Table = Dictionaries.New_ () }
     let New_e (comparer: System.Collections.Generic.IEqualityComparer<'T>) : HashSet<'T> = { Table = Dictionaries.New_e comparer }
@@ -429,6 +483,37 @@ module HashSets =
 
     let New_qe (items: Sequence<'T>) (comparer: System.Collections.Generic.IEqualityComparer<'T>) : HashSet<'T> =
         filled (New_e comparer) items
+
+    // the set operations; `others` may name an element twice, and may be the set itself
+    let ExceptWith_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        for item in Sequences.toArray others do
+            Remove_x set item |> ignore
+
+    let private like (set: HashSet<'T>) (others: Sequence<'T>) : HashSet<'T> =
+        match set.Table.Comparer with
+        | Some comparer -> New_qe others comparer
+        | None -> New_q others
+
+    let private within (set: HashSet<'T>) (other: HashSet<'T>) = ListModule.forall (Contains_x other) (items set)
+
+    let IsSubsetOf_q (set: HashSet<'T>) (others: Sequence<'T>) = within set (like set others)
+
+    let IsSupersetOf_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        ArrayModule.forall (Contains_x set) (Sequences.toArray others)
+
+    let Overlaps_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        ArrayModule.exists (Contains_x set) (Sequences.toArray others)
+
+    let SetEquals_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        let other = like set others
+        get_Count_ set = get_Count_ other && within set other
+
+    let IntersectWith_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        let other = like set others
+
+        for item in items set do
+            if not (Contains_x other item) then
+                Remove_x set item |> ignore
 
 module Queues =
     let New_ () : Queue<'T> = { Ring = Array.zeroCreate 4; Head = 0; Size = 0 }
@@ -507,6 +592,7 @@ module StringBuilders =
 
     let Append_x (builder: StringBuilder) (value: 'a) = Append_s builder (string value)
     let New_s (text: string) : StringBuilder = Append_s (New_ ()) text
+    let New_si (text: string) (capacity: int) : StringBuilder = Append_s (New_i capacity) text
     let AppendLine_ (builder: StringBuilder) = Append_c builder '\n'
     let AppendLine_s (builder: StringBuilder) (text: string) = AppendLine_ (Append_s builder text)
     let get_Length_ (builder: StringBuilder) = builder.Buffer.Count
@@ -556,6 +642,7 @@ module ExtraTopLevelOperators =
 
 module LanguagePrimitives =
     let PhysicalEquality (a: 'T) (b: 'T) = System.Object.ReferenceEquals(box a, box b)
+    let PhysicalHash (value: 'T) = Wasm.identityHash value
 
     let FastGenericComparer<'T when 'T: comparison> : System.Collections.Generic.IComparer<'T> = ComparisonIdentity.Structural<'T>
 

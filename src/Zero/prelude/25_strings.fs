@@ -1,6 +1,6 @@
 /// FSharp.Core's `String` functions, its slices, and the members of .NET's `String` and `Char` that F# code uses.
 /// A method of .NET is found as `Name_signature` (c char, s string, i int, a char[], S string[]).
-/// Case mapping covers ASCII, Latin-1, Greek and Cyrillic; other letters are left as they are.
+/// Case mapping is the invariant one of the basic multilingual plane (`fsharp-wasm-core`, Text/Unicode.fs).
 namespace FSharp.Zero.Prelude
 
 module StringModule =
@@ -90,44 +90,89 @@ module Spans =
 
         i
 
+/// `System.Char` as .NET defines it: by the general category of the character, with ASCII decided first
 module Chars =
-    let IsDigit_c (c: char) = c >= '0' && c <= '9'
+    open System.Globalization
+    open FSharp.Wasm.Core
+
+    let GetUnicodeCategory_c (c: char) = Unicode.category c
+
+    let private within (first: UnicodeCategory) (last: UnicodeCategory) (c: char) =
+        let kind = int (Unicode.category c)
+        kind >= int first && kind <= int last
+
+    let private ascii (c: char) = c < '\u0080'
+    let IsAsciiDigit_c (c: char) = c >= '0' && c <= '9'
+    let private asciiUpper (c: char) = c >= 'A' && c <= 'Z'
+    let private asciiLower (c: char) = c >= 'a' && c <= 'z'
+
+    let IsDigit_c (c: char) = if ascii c then IsAsciiDigit_c c else Unicode.isDigit c
+
+    let IsNumber_c (c: char) =
+        if ascii c then IsAsciiDigit_c c else within UnicodeCategory.DecimalDigitNumber UnicodeCategory.OtherNumber c
+
+    let IsUpper_c (c: char) =
+        if ascii c then asciiUpper c else within UnicodeCategory.UppercaseLetter UnicodeCategory.UppercaseLetter c
+
+    let IsLower_c (c: char) =
+        if ascii c then asciiLower c else within UnicodeCategory.LowercaseLetter UnicodeCategory.LowercaseLetter c
+
+    let IsLetter_c (c: char) =
+        if ascii c then asciiUpper c || asciiLower c
+        else within UnicodeCategory.UppercaseLetter UnicodeCategory.OtherLetter c
+
+    let IsLetterOrDigit_c (c: char) = IsLetter_c c || IsDigit_c c
     let IsControl_c (c: char) = c < ' ' || (c >= '\u007f' && c <= '\u009f')
-    let IsWhiteSpace_c (c: char) = c = ' ' || (c >= '\t' && c <= '\r') || c = '\u0085' || c = '\u00a0' || c = '\u2028' || c = '\u2029'
+
+    // the separators of Unicode are few and have not changed since 6.3: no table for them (tested against .NET)
+    let IsSeparator_c (c: char) =
+        c = ' '
+        || c >= '\u00a0'
+           && (c = '\u00a0' || c = '\u1680' || (c >= '\u2000' && c <= '\u200a') || c = '\u2028' || c = '\u2029'
+               || c = '\u202f' || c = '\u205f' || c = '\u3000')
+
+    let IsWhiteSpace_c (c: char) = IsSeparator_c c || (c >= '\t' && c <= '\r') || c = '\u0085'
+
+    let IsPunctuation_c (c: char) =
+        within UnicodeCategory.ConnectorPunctuation UnicodeCategory.OtherPunctuation c
+
+    let IsSymbol_c (c: char) = within UnicodeCategory.MathSymbol UnicodeCategory.OtherSymbol c
+    let IsSurrogate_c (c: char) = c >= '\ud800' && c <= '\udfff'
+    let IsHighSurrogate_c (c: char) = c >= '\ud800' && c <= '\udbff'
+    let IsLowSurrogate_c (c: char) = c >= '\udc00' && c <= '\udfff'
+    let IsSurrogatePair_cc (high: char) (low: char) = IsHighSurrogate_c high && IsLowSurrogate_c low
 
     let ToUpper_c (c: char) =
-        let n = int c
-
-        if (n >= 97 && n <= 122) || (n >= 224 && n <= 254 && n <> 247) || (n >= 945 && n <= 971 && n <> 962) || (n >= 1072 && n <= 1103) then
-            char (n - 32)
-        elif n = 962 then char 931
-        elif n >= 1104 && n <= 1119 then char (n - 80)
-        elif n = 255 then char 376
-        else c
+        if asciiLower c then char (int c - 32)
+        elif ascii c then c
+        else Unicode.toUpper c
 
     let ToLower_c (c: char) =
-        let n = int c
-
-        if (n >= 65 && n <= 90) || (n >= 192 && n <= 222 && n <> 215) || (n >= 913 && n <= 939 && n <> 930) || (n >= 1040 && n <= 1071) then
-            char (n + 32)
-        elif n >= 1024 && n <= 1039 then char (n + 80)
-        elif n = 376 then char 255
-        else c
+        if asciiUpper c then char (int c + 32)
+        elif ascii c then c
+        else Unicode.toLower c
 
     let ToUpperInvariant_c (c: char) = ToUpper_c c
     let ToLowerInvariant_c (c: char) = ToLower_c c
-    let IsUpper_c (c: char) = ToLower_c c <> c
-    let IsLower_c (c: char) = ToUpper_c c <> c
-    let IsLetter_c (c: char) = IsUpper_c c || IsLower_c c || c = 'ß' || c = 'ª' || c = 'º' || c = 'µ'
-    let IsLetterOrDigit_c (c: char) = IsLetter_c c || IsDigit_c c
+    let ToString_c (c: char) = string c
 
     // `Char.IsDigit(text, at)`
+    let GetUnicodeCategory_si (text: string) (at: int) = GetUnicodeCategory_c text.[at]
     let IsDigit_si (text: string) (at: int) = IsDigit_c text.[at]
+    let IsNumber_si (text: string) (at: int) = IsNumber_c text.[at]
     let IsWhiteSpace_si (text: string) (at: int) = IsWhiteSpace_c text.[at]
     let IsUpper_si (text: string) (at: int) = IsUpper_c text.[at]
     let IsLower_si (text: string) (at: int) = IsLower_c text.[at]
     let IsLetter_si (text: string) (at: int) = IsLetter_c text.[at]
     let IsLetterOrDigit_si (text: string) (at: int) = IsLetterOrDigit_c text.[at]
+    let IsControl_si (text: string) (at: int) = IsControl_c text.[at]
+    let IsSeparator_si (text: string) (at: int) = IsSeparator_c text.[at]
+    let IsPunctuation_si (text: string) (at: int) = IsPunctuation_c text.[at]
+    let IsSymbol_si (text: string) (at: int) = IsSymbol_c text.[at]
+    let IsSurrogate_si (text: string) (at: int) = IsSurrogate_c text.[at]
+    let IsHighSurrogate_si (text: string) (at: int) = IsHighSurrogate_c text.[at]
+    let IsLowSurrogate_si (text: string) (at: int) = IsLowSurrogate_c text.[at]
+    let IsSurrogatePair_si (text: string) (at: int) = at + 1 < text.Length && IsSurrogatePair_cc text.[at] text.[at + 1]
 
 module Strings =
     let CompareOrdinal_ss (first: string) (second: string) = Runtime.compareStrings first second
@@ -199,6 +244,23 @@ module Strings =
             i <- i - 1
 
         i
+
+    let LastIndexOfAny_a (text: string) (anyOf: char[]) =
+        let mutable i = text.Length - 1
+
+        while i >= 0 && not (ArrayModule.contains text.[i] anyOf) do
+            i <- i - 1
+
+        i
+
+    let ToString_ (text: string) = text
+
+    let CopyTo_iaii (text: string) (sourceIndex: int) (destination: char[]) (destinationIndex: int) (count: int) =
+        if sourceIndex < 0 || count < 0 || sourceIndex > text.Length - count || destinationIndex < 0 || destinationIndex > destination.Length - count then
+            invalidArg "sourceIndex" "Index and count must refer to a location within the string."
+
+        for i in 0 .. count - 1 do
+            destination.[destinationIndex + i] <- text.[sourceIndex + i]
 
     let LastIndexOf_s (text: string) (part: string) =
         let mutable i = text.Length - part.Length
@@ -314,7 +376,9 @@ module Strings =
     let Split_ci (text: string) (c: char) (options: int) =
         split text (fun i -> if text.[i] = c then 1 else 0) (options % 2 = 1)
 
-    let Split_Si (text: string) (separators: string[]) (options: int) =
+    let rec Split_si (text: string) (separator: string) (options: int) = Split_Si text [| separator |] options
+
+    and Split_Si (text: string) (separators: string[]) (options: int) =
         let separatorAt i =
             match
                 ArrayModule.tryFind
@@ -383,7 +447,11 @@ module Strings =
         Runtime.concatAll [| Substring_ii text 0 at; part; Substring_i text at |]
 
     let Join_sS (separator: string) (values: string[]) = StringModule.concat separator (Sequences.ofArray values)
-    let Join_sq (separator: string) (values: Sequence<string>) = StringModule.concat separator values
+    /// `Join<T>`: every element as its `ToString` writes it
+    let Join_sq (separator: string) (values: Sequence<'T>) =
+        StringModule.concat separator (Sequences.ofArray (ArrayModule.map string (Sequences.toArray values)))
+
+    let Join_cq (separator: char) (values: Sequence<'T>) = Join_sq (Runtime.charToString separator) values
     let Join_cS (separator: char) (values: string[]) = Join_sS (Runtime.charToString separator) values
     let IsNullOrEmpty_s (text: string) = isNull text || text.Length = 0
 
@@ -423,6 +491,51 @@ module Numbers =
 
     let parseFloat (text: string) =
         if ParseHelpers.isNumber text then ParseHelpers.numberValue text else invalid text
+
+    let private tooLarge (text: string) : int64 =
+        raise (System.OverflowException "Value was either too large or too small for the target type.")
+
+    /// `Convert.ToInt32` and its relatives of a text: null is 0
+    let converted (text: string) (unsigned: bool) (bits: int) : int64 =
+        if isNull text then 0L
+        elif ParseHelpers.isWhole text unsigned bits then ParseHelpers.wholeValue text
+        elif ParseHelpers.isWhole text false 64 then tooLarge text
+        else invalid text
+
+    let convertedFloat (text: string) = if isNull text then 0.0 else parseFloat text
+
+    /// the bits a text in base 2, 8, 16 or 10 stands for, as .NET reads it into a type of `bits` bits: in the other
+    /// bases than 10 there is no sign, and the highest bit of a signed type is one of the digits
+    let ofBase (text: string) (radix: int) (unsigned: bool) (bits: int) : int64 =
+        match radix with
+        | _ when isNull text -> 0L
+        | 10 -> converted text unsigned bits
+        | 2
+        | 8
+        | 16 ->
+            let prefixed = radix = 16 && text.Length > 2 && text.[0] = '0' && (text.[1] = 'x' || text.[1] = 'X')
+            let first = if prefixed then 2 else 0
+
+            if first >= text.Length then invalid text
+            else
+                let limit = System.UInt64.MaxValue >>> (64 - bits)
+                let mutable value = 0UL
+
+                for i in first .. text.Length - 1 do
+                    let c = text.[i]
+
+                    let digit =
+                        if c >= '0' && c <= '9' then int c - int '0'
+                        elif c >= 'a' && c <= 'f' then int c - int 'a' + 10
+                        elif c >= 'A' && c <= 'F' then int c - int 'A' + 10
+                        else radix
+
+                    if digit >= radix then invalid text |> ignore
+                    if value > (limit - uint64 digit) / uint64 radix then tooLarge text |> ignore
+                    value <- value * uint64 radix + uint64 digit
+
+                int64 value
+        | _ -> invalidArg "fromBase" "Invalid Base."
 
 /// the out parameter of the `TryParse` methods
 module private Parsed =
@@ -491,12 +604,60 @@ module Int32s =
 module Int64s =
     let Parse_s (text: string) = Numbers.parseInt64 text
 
+    /// `Int64.Parse(span, provider = …)`
+    let Parse_p (text: char[]) = Numbers.parseInt64 (System.String text)
+
     let TryParse_sx (text: string) (value: int64 ref) =
         Parsed.into value (ParseHelpers.isWhole text false 64) (fun () -> ParseHelpers.wholeValue text)
 
     let TryParse_sxx (text: string) (style: System.Globalization.NumberStyles) (value: int64 ref) =
         Parsed.into value (Styles.allows text style Styles.whole && ParseHelpers.isWhole text false 64) (fun () ->
             ParseHelpers.wholeValue text)
+
+module UInt16s =
+    let TryParse_sx (text: string) (value: uint16 ref) =
+        Parsed.into value (ParseHelpers.isWhole text true 16) (fun () -> uint16 (ParseHelpers.wholeValue text))
+
+module Booleans =
+    /// `True` or `False` in any case, with white space and null characters around it
+    let private read (text: string) =
+        if isNull text then ValueNone
+        else
+            let word = text.Trim().Trim([| char 0 |]).Trim()
+
+            if System.String.Equals(word, "true", System.StringComparison.OrdinalIgnoreCase) then ValueSome true
+            elif System.String.Equals(word, "false", System.StringComparison.OrdinalIgnoreCase) then ValueSome false
+            else ValueNone
+
+    let Parse_s (text: string) =
+        match read text with
+        | ValueSome value -> value
+        | ValueNone -> failwith (Runtime.concatAll [| "String '"; text; "' was not recognized as a valid Boolean." |])
+
+    let TryParse_sx (text: string) (value: bool ref) =
+        match read text with
+        | ValueSome found ->
+            value.Value <- found
+            true
+        | ValueNone ->
+            value.Value <- false
+            false
+
+module SystemArrays =
+    /// `Array.IndexOf`: the first place from `start` within `count` that equals the value, or -1
+    let IndexOf_xxii (array: 'T[]) (value: 'T) (start: int) (count: int) : int =
+        if start < 0 || start > array.Length then invalidArg "startIndex" "Index was out of range."
+        elif count < 0 || count > array.Length - start then invalidArg "count" "Count must be positive and count must refer to a location within the string/array/collection."
+        else
+            let mutable i = start
+
+            while i < start + count && not (Unchecked.equals array.[i] value) do
+                i <- i + 1
+
+            if i < start + count then i else -1
+
+    let IndexOf_xxi (array: 'T[]) (value: 'T) (start: int) = IndexOf_xxii array value start (array.Length - start)
+    let IndexOf_xx (array: 'T[]) (value: 'T) = IndexOf_xxii array value 0 array.Length
 
 module Doubles =
     let Parse_s (text: string) = Numbers.parseFloat text

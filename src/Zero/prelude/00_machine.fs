@@ -17,6 +17,9 @@ let argsSizesGet (count: int) (size: int) : int = instruction ()
 let argsGet (pointers: int) (block: int) : int = instruction ()
 let fdRead (fd: int) (iovs: int) (count: int) (read: int) : int = instruction ()
 let fdClose (fd: int) : int = instruction ()
+
+/// a number for the identity of a value: what `obj.ReferenceEquals` can find equal has the same
+let identityHash (value: 'T) : int = instruction ()
 let fdReaddir (fd: int) (buffer: int) (length: int) (cookie: int64) (used: int) : int = instruction ()
 let fdPrestatGet (fd: int) (result: int) : int = instruction ()
 let fdPrestatDirName (fd: int) (name: int) (length: int) : int = instruction ()

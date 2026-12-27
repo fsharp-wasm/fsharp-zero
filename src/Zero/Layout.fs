@@ -290,6 +290,8 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | "System.Comparison`1" -> curried [ args.Head; args.Head ] g.int32_ty
             | "System.Predicate`1" -> curried args g.bool_ty
             | "System.Converter`2" -> curried [ args.Head ] args.Tail.Head
+            | "System.Runtime.CompilerServices.ConditionalWeakTable`2.CreateValueCallback" ->
+                curried [ args.Head ] args.Tail.Head
             | name when name.StartsWith "System.Func`" -> curried (List.take (args.Length - 1) args) (List.last args)
             | name when name.StartsWith "System.Action`" -> curried args g.unit_ty
             // the delegate of an event: `IEvent<'T>` names it, though no value of it is made
@@ -325,6 +327,11 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | _ when tcref.IsUnionTycon -> Shape.Union(tcref, args)
             | _ when tcref.IsRecordTycon -> Shape.Record(tcref, args)
             | _ when tcref.IsFSharpException -> Shape.Exception
+            // the one culture there is, the invariant one: a value that says nothing
+            | _ when fullName tcref = "System.Globalization.CultureInfo" -> Shape.Opaque
+            // .NET's abstract comparers: what the library makes of them is an object with the interfaces
+            | _ when fullName tcref = "System.StringComparer" || fullName tcref = "System.Collections.Generic.Comparer`1" ->
+                Shape.Object(tcref, args)
             // interfaces of .NET too: the program may implement them
             | _ when isClass tcref || isInterfaceTy g ty -> Shape.Object(tcref, args)
             | _ -> unsupported tcref.Range "the type %s" (fullName tcref)
@@ -457,9 +464,12 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             define index (WTypeDef.Struct(fields, None))
             index
 
-    /// the number of the object's type: the root of all class instances and object expressions
-    member _.ObjectType: int =
-        getOrAdd "object" "object" (fun () -> WTypeDef.Struct([ field "type" WType.I32 false ], None))
+    /// what every object starts with: the number of its type, and its identity, a number given when first asked for
+    member private _.ObjectHeader = [ field "type" WType.I32 false; field "identity" WType.I32 true ]
+
+    /// the root of all class instances and object expressions
+    member this.ObjectType: int =
+        getOrAdd "object" "object" (fun () -> WTypeDef.Struct(this.ObjectHeader, None))
 
     /// The base class of an F# class, when it has one below `obj`
     member _.BaseClass(tcref: TyconRef, args: TType list) : (TyconRef * TType list) option =
@@ -495,7 +505,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | Some(super, superArgs) -> this.ClassFields(super, superArgs).Length
             | None -> 0
 
-        1 + inherited + (tcref.AllInstanceFieldsAsList |> List.findIndex (fun f -> f.LogicalName = name))
+        this.ObjectHeader.Length + inherited + (tcref.AllInstanceFieldsAsList |> List.findIndex (fun f -> f.LogicalName = name))
 
     member this.ClassType(tcref: TyconRef, args: TType list) : int =
         let tcref = this.Own tcref
@@ -510,12 +520,9 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
                 | Some(super, superArgs) -> this.ClassType(super, superArgs)
                 | None -> this.ObjectType
 
+            // mutable to WebAssembly, also where F# is not: the constructor writes them after the allocation
             let fields =
-                [
-                    field "type" WType.I32 false
-                    // mutable to WebAssembly, also where F# is not: the constructor writes them after the allocation
-                    yield! [ for name, ty in this.ClassFields(tcref, args) -> field name (this.WType ty) true ]
-                ]
+                this.ObjectHeader @ [ for name, ty in this.ClassFields(tcref, args) -> field name (this.WType ty) true ]
 
             getOrAdd key tcref.LogicalName (fun () -> WTypeDef.Struct(fields, Some super))
 
@@ -525,7 +532,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
         getOrAdd $"expression:{super}:{shape}" "expression" (fun () ->
             WTypeDef.Struct(
-                field "type" WType.I32 false :: [ for name, ty, isMutable in fields -> field name ty isMutable ],
+                this.ObjectHeader @ [ for name, ty, isMutable in fields -> field name ty isMutable ],
                 Some super
             ))
 

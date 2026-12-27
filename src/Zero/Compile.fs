@@ -198,8 +198,9 @@ let private literalString (e: Expr) =
     | Expr.Const(Const.String text, _, _) -> Some text
     | _ -> None
 
-/// There are no cultures: an argument that asks for the invariant one, or for none, is left out of the call
-let private withoutCulture (method: ILMethodRef) (arguments: Expr list) =
+/// There are no cultures: an argument that asks for the invariant one, or for none, is left out of the call.  A value
+/// of the type `CultureInfo` can only be that one
+let private withoutCulture (g: TcGlobals) (method: ILMethodRef) (arguments: Expr list) =
     let takesCulture (ty: ILType) =
         match ty with
         | ILType.Boxed spec ->
@@ -213,6 +214,10 @@ let private withoutCulture (method: ILMethodRef) (arguments: Expr list) =
         match stripDebugPoints (stripCoerce e) with
         | Expr.Op(TOp.ILCall(ilMethRef = property), _, [], _) -> property.Name = "get_InvariantCulture"
         | Expr.Const(Const.Zero, _, _) -> true
+        | Expr.Val(vref, _, _) ->
+            match tryTcrefOfAppTy g vref.Type with
+            | ValueSome tcref -> tcref.CompiledRepresentationForNamedType.FullName = "System.Globalization.CultureInfo"
+            | _ -> false
         | _ -> false
 
     let receivers = arguments.Length - method.ArgTypes.Length
@@ -350,6 +355,12 @@ let private formatTypes (g: TcGlobals) (format: TType) =
     | TType_app(_, printer :: _ :: _ :: result :: _, _) -> printer, result
     | _ -> failwithf "not the type of a format: %s" (NicePrint.minimalStringOfType (DisplayEnv.Empty g) format)
 
+/// the fields every object starts with (Layout's `ObjectHeader`): the number of its type and its identity
+[<Literal>]
+let private objectFields = 2
+
+let private header (number: int) = [ i32 number; i32 0 ]
+
 /// the attribute of a guard: a function the build runs, and fails when it returns false
 [<Literal>]
 let private guardAttribute = "FSharp.Zero.GuardAttribute"
@@ -399,6 +410,7 @@ let private libraryTypes =
         "System.Collections.Generic.IDictionary`2", "Dictionary`2", "Dictionaries"
         "System.Collections.Generic.IReadOnlyDictionary`2", "Dictionary`2", "Dictionaries"
         "System.Collections.Concurrent.ConcurrentDictionary`2", "Dictionary`2", "Dictionaries"
+        "System.Runtime.CompilerServices.ConditionalWeakTable`2", "ConditionalWeakTable`2", "ConditionalWeakTables"
         "System.Text.Encoding", "TextEncoding", "Encodings"
         "System.Buffers.ArrayPool`1", "ArrayPool`1", "ArrayPools"
         "System.IO.DirectoryInfo", "DirectoryInfo", "DirectoryInfos"
@@ -423,6 +435,11 @@ let private methodModules =
         for name, _, methods in libraryTypes -> name, methods
         yield "System.String", "Strings"
         yield "System.Char", "Chars"
+        yield "System.UInt16", "UInt16s"
+        yield "System.Boolean", "Booleans"
+        yield "System.Array", "SystemArrays"
+        yield "System.StringComparer", "StringComparers"
+        yield "System.Collections.Generic.Comparer`1", "Comparers"
         yield "System.MemoryExtensions", "Spans"
         yield "System.ReadOnlySpan`1", "Spans"
         yield "System.Int32", "Int32s"
@@ -1537,7 +1554,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 ]
 
             let unbox self =
-                WExpr.StructGet(WExpr.Cast(self, WType.Ref(shape, true)), 1, layout.WType ty)
+                WExpr.StructGet(WExpr.Cast(self, WType.Ref(shape, true)), objectFields, layout.WType ty)
 
             // what every value answers to, unless its type says otherwise
             let universal (slot: Slot) : Implementation option =
@@ -1576,7 +1593,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | shape ->
             let number, boxType = this.BoxType ty
             let reference = WType.Ref(layout.ObjectType, true)
-            let boxed value = WExpr.StructNew(boxType, [ i32 number; value ], reference)
+            let boxed value = WExpr.StructNew(boxType, header number @ [ value ], reference)
 
             // what is null in .NET stays null
             let isNull (value: WExpr) =
@@ -1606,7 +1623,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             fun value ->
                 WExpr.If(
                     objects.Is(layout.Key ty, value),
-                    WExpr.StructGet(WExpr.Cast(value, WType.Ref(boxType, true)), 1, wanted),
+                    WExpr.StructGet(WExpr.Cast(value, WType.Ref(boxType, true)), objectFields, wanted),
                     ops.Raise(Kind.InvalidCast, message),
                     wanted
                 )
@@ -1627,6 +1644,60 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
             classNumbers["System.Object"] <- number
             number
+
+    /// The identity of an object: a number of its own, handed out when first asked for.  0 for null and for what is
+    /// not an object
+    member private _.Identity(value: WExpr) : WExpr =
+        let name =
+            ir.Generated(
+                "identity",
+                [ "value", WType.AnyRef ],
+                WType.I32,
+                fun _ ->
+                    let last = ir.Fresh "identities"
+                    ir.AddGlobal(last, WType.I32)
+
+                    let value = WExpr.LocalGet("value", WType.AnyRef)
+                    let self = WExpr.Cast(value, WType.Ref(layout.ObjectType, true))
+                    let identity = WExpr.StructGet(self, 1, WType.I32)
+                    let next = WExpr.GlobalGet(last, WType.I32)
+
+                    let give =
+                        andThen
+                            [
+                                WExpr.GlobalSet(last, add next (i32 1))
+                                WExpr.StructSet(self, 1, next)
+                            ]
+                            unitValue
+
+                    WExpr.If(
+                        WExpr.RefTest(value, WType.Ref(layout.ObjectType, false)),
+                        andThen [ WExpr.If(equalsI32 identity (i32 0), give, unitValue, WType.I32) ] identity,
+                        i32 0,
+                        WType.I32
+                    )
+            )
+
+        WExpr.Call(name, [ value ], WType.I32)
+
+    /// A hash that goes with reference equality: an object's identity; of a value without one, a hash of what cannot
+    /// change in it
+    member private this.IdentityHash(m: range, ty: TType, value: WExpr) : WExpr =
+        match layout.Shape ty with
+        | Shape.Object _
+        | Shape.Opaque -> this.Identity value
+        | Shape.Record(tcref, args) ->
+            let fixed' =
+                [
+                    for i, (f, t) in List.indexed (List.zip tcref.AllInstanceFieldsAsList (layout.FieldTypes(tcref, args))) do
+                        if not f.IsMutable then
+                            t, WExpr.StructGet(value, i, layout.WType t)
+                ]
+
+            (i32 0, fixed') ||> List.fold (fun hash (t, part) -> add (binary WBinaryOp.Mul WType.I32 hash (i32 31)) (ops.Hash(m, t, part)))
+        | Shape.Array _ -> WExpr.If(WExpr.RefIsNull value, i32 0, WExpr.ArrayLen value, WType.I32)
+        | Shape.Function _ -> i32 0
+        | _ -> ops.Hash(m, ty, value)
 
     /// whether a value of this type is held as `obj` or as an object
     member private this.IsReferenceToObject(value: WExpr) =
@@ -1807,8 +1878,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | true, "Equals" ->
             let root = WType.Ref(layout.ObjectType, true)
             Some(fun self arguments -> compare WCompareOp.RefEq self (WExpr.Cast(arguments.Head, root)))
-        // objects have no identity to hash: one value for all, unless the type says otherwise
-        | true, "GetHashCode" -> Some(fun _ _ -> i32 0)
+        | true, "GetHashCode" -> Some(fun self _ -> this.Identity self)
         | _ when slot.Owner = "%A" -> Some(fun self _ -> this.ToString(self, false))
         | _ -> None
 
@@ -1874,8 +1944,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     [ for i, ty in List.indexed (List.concat init.Groups.Tail) -> $"a{i}", layout.WType ty ]
 
                 let fields =
-                    i32 (this.ClassNumber(tcref, args))
-                    :: [ for _, ty in layout.ClassFields(tcref, args) -> defaultOf (layout.WType ty) ]
+                    header (this.ClassNumber(tcref, args))
+                    @ [ for _, ty in layout.ClassFields(tcref, args) -> defaultOf (layout.WType ty) ]
 
                 let object' = WExpr.LocalGet("self", reference)
 
@@ -1972,7 +2042,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                                     this.CompileMethod(
                                         name,
                                         env.Types @ List.zip typars slot.MethodArgs,
-                                        (shape, 1 + inherited.Length, captured),
+                                        (shape, objectFields + inherited.Length, captured),
                                         baseVal,
                                         List.concat groups,
                                         slot.Result,
@@ -1995,8 +2065,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 number
 
         let fields =
-            i32 number
-            :: [ for _, ty, _ in inherited -> defaultOf ty ]
+            header number
+            @ [ for _, ty, _ in inherited -> defaultOf ty ]
             @ [ for v in captured -> this.Local(env, v) ]
 
         let allocation = WExpr.StructNew(shape, fields, reference)
@@ -2457,6 +2527,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             let never = layout.ExceptionType
             effect (WExpr.Cast(defaultOf (WType.Ref(never, true)), WType.Ref(never, false)))
         | "Wasm", ("asString" | "asChars"), [ value ] -> value
+        | "Wasm", "identityHash", [ value ] -> ir.Bind(value, fun value -> this.IdentityHash(m, types[0], value))
         | "Wasm", "copyChars", _ ->
             ir.BindAll(
                 values,
@@ -2883,6 +2954,40 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             WExpr.Unary(WUnaryOp.ReinterpretI32ToF32, narrow (Shape.Int32(32, true)) (number 4), WType.F32)
         | Shape.Float64 -> WExpr.Unary(WUnaryOp.ReinterpretI64ToF64, number 8, WType.F64)
         | _ -> unsupported m "a value of this type from bytes"
+
+    /// `System.Convert.ToXxx`, by the type of the argument: a number is converted as the checked operators do it, but a
+    /// fraction rounds to the even neighbour; a text is parsed, in `radix` if given, and null is 0
+    member private this.Converted(m: range, sourceTy: TType, targetTy: TType, value: WExpr, radix: WExpr option) : WExpr =
+        let source, target = layout.Shape sourceTy, layout.Shape targetTy
+
+        match source, target with
+        | Shape.String, (Shape.Float32 | Shape.Float64) ->
+            ops.Convert(m, target, Shape.Float64, this.Runtime("convertedFloat", [ value ]))
+        | Shape.String, (Shape.Int32 _ | Shape.Int64 _) ->
+            let bits, signed =
+                match target with
+                | Shape.Int32(bits, signed) when bits > 1 -> bits, signed
+                | Shape.Int64 signed -> 64, signed
+                | _ -> unsupported m "this conversion"
+
+            let arguments = [ i32 (if signed then 0 else 1); i32 bits ]
+
+            let parsed =
+                match radix with
+                | Some radix -> this.Runtime("ofBase", value :: radix :: arguments)
+                | None -> this.Runtime("converted", value :: arguments)
+
+            ops.Convert(m, target, Shape.Int64 signed, parsed)
+        | Shape.Int32 _, Shape.Int32(1, _) -> compare WCompareOp.Ne value (i32 0)
+        | Shape.Int64 _, Shape.Int32(1, _) -> compare WCompareOp.Ne value (i64 0L)
+        | _, Shape.Int32(1, _) -> unsupported m "this conversion"
+        | (Shape.Int32 _ | Shape.Int64 _ | Shape.Float32 | Shape.Float64), (Shape.Float32 | Shape.Float64) ->
+            ops.Convert(m, target, source, value)
+        | (Shape.Float32 | Shape.Float64), _ when not (typeEquiv g targetTy g.char_ty) ->
+            let rounded = WExpr.Unary(WUnaryOp.Nearest, ops.Convert(m, Shape.Float64, source, value), WType.F64)
+            this.CheckedConvert(m, target, Shape.Float64, rounded)
+        | (Shape.Int32 _ | Shape.Int64 _), _ -> this.CheckedConvert(m, target, source, value)
+        | _ -> unsupported m "this conversion"
 
     /// `open Checked`: what does not fit the type raises, as under .NET
     member private this.CheckedArithmetic(m: range, operator: string, shape: Shape, a: WExpr, b: WExpr) : WExpr =
@@ -4075,7 +4180,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             ->
             let number = this.BareObject()
             let reference = WType.Ref(layout.ObjectType, true)
-            WExpr.StructNew(layout.ObjectType, [ i32 number ], reference)
+            WExpr.StructNew(layout.ObjectType, header number, reference)
         // `this.count.ToString()`: a method of a number takes the address of the field, and cannot change what is there
         | TOp.ILCall(ilMethRef = method), Expr.Op(TOp.ValFieldGetAddr(field, _), types, target, at) :: rest when
             method.CallingConv.IsInstance && this.IsNumber(this.TypeOf(env, arguments.Head))
@@ -4319,7 +4424,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     /// The .NET methods that F# code reaches directly
     member private this.Method(env: Env, method: ILMethodRef, arguments: Expr list, result: TType, m: range) : WExpr =
         let inner = notTail env
-        let method, arguments = withoutCulture method arguments
+        let method, arguments = withoutCulture g method arguments
         let written arguments consume = this.Written(env, method.ArgTypes, arguments, consume, m)
 
         let ended (text: WExpr) =
@@ -4546,6 +4651,14 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             WExpr.Unary(WUnaryOp.Ceil, x, exprWType x)
         | ("System.Math" | "System.MathF"), "Truncate", [ x ] when isFloating x ->
             WExpr.Unary(WUnaryOp.Trunc, x, exprWType x)
+        | "System.Convert",
+          ("ToByte" | "ToSByte" | "ToInt16" | "ToUInt16" | "ToInt32" | "ToUInt32" | "ToInt64" | "ToUInt64" | "ToSingle" | "ToDouble" | "ToChar" | "ToBoolean"),
+          [ value ] -> this.Converted(m, types.Head, result, value, None)
+        | "System.Convert", ("ToByte" | "ToSByte" | "ToInt16" | "ToUInt16" | "ToInt32" | "ToUInt32" | "ToInt64" | "ToUInt64"), [ text; radix ] when
+            isStringTy g types.Head
+            ->
+            this.Converted(m, types.Head, result, text, Some radix)
+        | "System.Globalization.CultureInfo", "get_InvariantCulture", [] -> defaultOf WType.AnyRef
         | "System.BitConverter", "SingleToInt32Bits", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretF32ToI32, x, WType.I32)
         | "System.BitConverter", "Int32BitsToSingle", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretI32ToF32, x, WType.F32)
         | "System.BitConverter", "DoubleToInt64Bits", [ x ] -> WExpr.Unary(WUnaryOp.ReinterpretF64ToI64, x, WType.I64)

@@ -48,6 +48,11 @@ module SetModule =
     let unionMany (sets: Sequence<Core.SetHandle<'T>>) =
         ListModule.fold Core.union empty<'T> (Sequences.toList sets)
 
+    let intersectMany (sets: Sequence<Core.SetHandle<'T>>) =
+        match Sequences.toList sets with
+        | [] -> invalidArg "sets" "The input sequence was empty."
+        | first :: rest -> ListModule.fold Core.intersect first rest
+
 module FSharpSet =
     let New (items: Sequence<'T>) = SetModule.ofSeq items
 
