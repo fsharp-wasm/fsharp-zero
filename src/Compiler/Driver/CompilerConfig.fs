@@ -39,7 +39,7 @@ let (++) x s = x @ [ s ]
 
 let FSharpSigFileSuffixes = [ ".fsi" ]
 
-let FSharpImplFileSuffixes = [ ".fs"; ".fsscript"; ".fsx" ]
+let FSharpImplFileSuffixes = [ ".fs"; ".fsscript"; ".fsx"; ".fsz" ]
 
 let FSharpScriptFileSuffixes = [ ".fsscript"; ".fsx" ]
 

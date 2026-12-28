@@ -14,13 +14,25 @@ exception Unsupported of what: string * range: range
 let unsupported (m: range) fmt =
     Printf.ksprintf (fun what -> raise (Unsupported(what, m))) fmt
 
+let private unchanging (tycon: Entity) =
+    tycon.AllFieldsArray |> Array.forall (fun f -> not f.IsMutable)
+
+/// A class, or a struct with a constructor or `val` fields and nothing that changes: both are objects here
+let isClass (tcref: TyconRef) =
+    let tycon = tcref.Deref
+
+    tycon.IsFSharpClassTycon
+    || tycon.IsFSharpStructOrEnumTycon
+       && not (tycon.IsStructRecordOrUnionTycon || tycon.IsEnumTycon)
+       && unchanging tycon
+
 /// What the values of an F# type are at run time
 /// an F# struct without mutable fields: its address can only be used to read it, so a copy of the value does
 let isImmutableStruct (g: TcGlobals) (ty: TType) =
     match tryTcrefOfAppTy g ty with
     | ValueSome tcref ->
-        tcref.Deref.IsStructRecordOrUnionTycon
-        && tcref.Deref.AllFieldsArray |> Array.forall (fun f -> not f.IsMutable)
+        tcref.Deref.IsFSharpStructOrEnumTycon
+        && unchanging tcref.Deref
     | ValueNone -> false
 
 [<RequireQualifiedAccess; NoEquality; NoComparison>]
@@ -60,6 +72,115 @@ type Shape =
         | Float32 -> WType.F32
         | _ -> WType.F64
 
+/// The exception kinds, as the runtime library names them
+[<RequireQualifiedAccess>]
+module Kind =
+    [<Literal>]
+    let Failure = 0
+
+    [<Literal>]
+    let Argument = 1
+
+    [<Literal>]
+    let InvalidOperation = 2
+
+    [<Literal>]
+    let KeyNotFound = 3
+
+    [<Literal>]
+    let ArgumentNull = 4
+
+    [<Literal>]
+    let DivideByZero = 5
+
+    [<Literal>]
+    let InvalidCast = 6
+
+    [<Literal>]
+    let ArgumentOutOfRange = 7
+
+    [<Literal>]
+    let NotSupported = 8
+
+    [<Literal>]
+    let Overflow = 9
+
+    [<Literal>]
+    let NullReference = 10
+
+    [<Literal>]
+    let IndexOutOfRange = 11
+
+    [<Literal>]
+    let ObjectDisposed = 12
+
+    [<Literal>]
+    let Cancelled = 13
+
+    [<Literal>]
+    let IO = 14
+
+    [<Literal>]
+    let FileNotFound = 15
+
+    [<Literal>]
+    let DirectoryNotFound = 16
+
+    [<Literal>]
+    let UnauthorizedAccess = 17
+
+    /// the .NET exceptions that are made of a message alone, and what each says when it is given none
+    let constructed =
+        dict [
+            "System.Exception", (Failure, "Exception of type 'System.Exception' was thrown.")
+            "System.ArgumentException", (Argument, "Value does not fall within the expected range.")
+            "System.InvalidOperationException",
+            (InvalidOperation, "Operation is not valid due to the current state of the object.")
+            "System.Collections.Generic.KeyNotFoundException",
+            (KeyNotFound, "The given key was not present in the dictionary.")
+            "System.NotSupportedException", (NotSupported, "Specified method is not supported.")
+            "System.NullReferenceException", (NullReference, "Object reference not set to an instance of an object.")
+            "System.InvalidCastException", (InvalidCast, "Specified cast is not valid.")
+            "System.DivideByZeroException", (DivideByZero, "Attempted to divide by zero.")
+            "System.OverflowException", (Overflow, "Arithmetic operation resulted in an overflow.")
+            "System.IndexOutOfRangeException", (IndexOutOfRange, "Index was outside the bounds of the array.")
+            "System.OperationCanceledException", (Cancelled, "The operation was canceled.")
+            "System.IO.IOException", (IO, "I/O error occurred.")
+            "System.IO.FileNotFoundException", (FileNotFound, "Unable to find the specified file.")
+            "System.IO.DirectoryNotFoundException",
+            (DirectoryNotFound, "Attempted to access a path that is not on the disk.")
+            "System.UnauthorizedAccessException",
+            (UnauthorizedAccess, "Attempted to perform an unauthorized operation.")
+        ]
+
+    /// the .NET exception types the back end knows: the kinds each stands for (itself and what derives from it)
+    let types =
+        dict [
+            "System.ArgumentException", [ Argument; ArgumentNull; ArgumentOutOfRange ]
+            "System.ArithmeticException", [ DivideByZero; Overflow ]
+            "System.OverflowException", [ Overflow ]
+            "System.ArgumentNullException", [ ArgumentNull ]
+            "System.ArgumentOutOfRangeException", [ ArgumentOutOfRange ]
+            "System.InvalidOperationException", [ InvalidOperation; ObjectDisposed ]
+            "System.ObjectDisposedException", [ ObjectDisposed ]
+            "System.IndexOutOfRangeException", [ IndexOutOfRange ]
+            "System.OperationCanceledException", [ Cancelled ]
+            "System.IO.IOException", [ IO; FileNotFound; DirectoryNotFound ]
+            "System.IO.FileNotFoundException", [ FileNotFound ]
+            "System.IO.DirectoryNotFoundException", [ DirectoryNotFound ]
+            "System.UnauthorizedAccessException", [ UnauthorizedAccess ]
+            "System.Collections.Generic.KeyNotFoundException", [ KeyNotFound ]
+            "System.DivideByZeroException", [ DivideByZero ]
+            "System.InvalidCastException", [ InvalidCast ]
+            "System.NotSupportedException", [ NotSupported ]
+            "System.NullReferenceException", [ NullReference ]
+        ]
+
+    let ofType (fullName: string) =
+        match types.TryGetValue fullName with
+        | true, kinds -> Some kinds
+        | _ -> None
+
 let private primitives =
     dict [
         "System.Boolean", Shape.Int32(1, false)
@@ -78,16 +199,8 @@ let private primitives =
         "System.Double", Shape.Float64
         "System.String", Shape.String
         "System.Exception", Shape.Exception
-        "System.ArgumentException", Shape.Exception
-        "System.ArgumentNullException", Shape.Exception
-        "System.InvalidOperationException", Shape.Exception
-        "System.Collections.Generic.KeyNotFoundException", Shape.Exception
-        "System.DivideByZeroException", Shape.Exception
-        "System.ArithmeticException", Shape.Exception
-        "System.OverflowException", Shape.Exception
-        "System.InvalidCastException", Shape.Exception
-        "System.ArgumentOutOfRangeException", Shape.Exception
-        "System.NotSupportedException", Shape.Exception
+        for name in Kind.types.Keys do
+            name, Shape.Exception
         "System.StringSplitOptions", Shape.Int32(32, true)
         "System.Object", Shape.Opaque
         "Microsoft.FSharp.Core.Unit", Shape.Int32(0, false)
@@ -177,8 +290,14 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             | "System.Comparison`1" -> curried [ args.Head; args.Head ] g.int32_ty
             | "System.Predicate`1" -> curried args g.bool_ty
             | "System.Converter`2" -> curried [ args.Head ] args.Tail.Head
+            | "System.Runtime.CompilerServices.ConditionalWeakTable`2.CreateValueCallback" ->
+                curried [ args.Head ] args.Tail.Head
             | name when name.StartsWith "System.Func`" -> curried (List.take (args.Length - 1) args) (List.last args)
             | name when name.StartsWith "System.Action`" -> curried args g.unit_ty
+            // the delegate of an event: `IEvent<'T>` names it, though no value of it is made
+            | "Microsoft.FSharp.Control.FSharpHandler`1" -> curried [ g.obj_ty_ambivalent; args.Head ] g.unit_ty
+            | name when name.StartsWith "Microsoft.FSharp.Core.OptimizedClosures.FSharpFunc`" ->
+                curried (List.take (args.Length - 1) args) (List.last args)
             | _ -> None
         | _ -> None
 
@@ -195,20 +314,26 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | ty when (this.DelegateTy ty).IsSome -> this.Shape((this.DelegateTy ty).Value)
         | ty when (this.AsSequence ty).IsSome -> this.Shape((this.AsSequence ty).Value)
         | TType_app(tcref, args, _) ->
-            let tcref =
-                match redirect tcref with
-                | ValueSome own -> own
-                | ValueNone -> tcref
+            let tcref = this.Own tcref
 
             match primitives.TryGetValue(fullName tcref) with
             | true, shape -> shape
             // a span that can only be read and covers its whole array is that array; slices are not there yet
             | _ when fullName tcref = "System.ReadOnlySpan`1" -> Shape.Array args.Head
+            // a format kept as a value: its text, and the printer it makes of what takes the line
+            | _ when fullName tcref = "Microsoft.FSharp.Core.PrintfFormat`4" || fullName tcref = "Microsoft.FSharp.Core.PrintfFormat`5" ->
+                let printer, result = args[0], args[3]
+                Shape.Tuple [ g.string_ty; mkFunTy g (mkFunTy g g.string_ty result) printer ]
             | _ when tcref.IsUnionTycon -> Shape.Union(tcref, args)
             | _ when tcref.IsRecordTycon -> Shape.Record(tcref, args)
             | _ when tcref.IsFSharpException -> Shape.Exception
+            // the one culture there is, the invariant one: a value that says nothing
+            | _ when fullName tcref = "System.Globalization.CultureInfo" -> Shape.Opaque
+            // .NET's abstract comparers: what the library makes of them is an object with the interfaces
+            | _ when fullName tcref = "System.StringComparer" || fullName tcref = "System.Collections.Generic.Comparer`1" ->
+                Shape.Object(tcref, args)
             // interfaces of .NET too: the program may implement them
-            | _ when tcref.Deref.IsFSharpClassTycon || isInterfaceTy g ty -> Shape.Object(tcref, args)
+            | _ when isClass tcref || isInterfaceTy g ty -> Shape.Object(tcref, args)
             | _ -> unsupported tcref.Range "the type %s" (fullName tcref)
         | TType_ucase(ucref, args) -> Shape.Union(ucref.TyconRef, args)
         | TType_forall(_, body) -> this.Shape body
@@ -216,6 +341,12 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
         | TType_measure _ -> Shape.Opaque
         // an anonymous record is the tuple of its fields, which the typed tree holds in the order of their names
         | TType_anon(_, elements) -> Shape.Tuple elements
+
+    /// The type as it is implemented, where `tcref` is a view of it
+    member _.Own(tcref: TyconRef) : TyconRef =
+        match redirect tcref with
+        | ValueSome own -> own
+        | ValueNone -> tcref
 
     /// A name for a type that is the same for equal types: the key of generic instantiations
     member this.Key(ty: TType) : string =
@@ -333,21 +464,27 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
             define index (WTypeDef.Struct(fields, None))
             index
 
-    /// the number of the object's type: the root of all class instances and object expressions
-    member _.ObjectType: int =
-        getOrAdd "object" "object" (fun () -> WTypeDef.Struct([ field "type" WType.I32 false ], None))
+    /// what every object starts with: the number of its type, and its identity, a number given when first asked for
+    member private _.ObjectHeader = [ field "type" WType.I32 false; field "identity" WType.I32 true ]
+
+    /// the root of all class instances and object expressions
+    member this.ObjectType: int =
+        getOrAdd "object" "object" (fun () -> WTypeDef.Struct(this.ObjectHeader, None))
 
     /// The base class of an F# class, when it has one below `obj`
     member _.BaseClass(tcref: TyconRef, args: TType list) : (TyconRef * TType list) option =
         match tcref.TypeContents.tcaug_super with
         | Some ty ->
             match stripTyEqns g (instType (mkTyparInst tcref.Typars args) ty) with
-            | TType_app(super, superArgs, _) when not (isObjTyAnyNullness g ty) -> Some(super, superArgs)
+            | TType_app(super, superArgs, _) when not (isObjTyAnyNullness g ty || fullName super = "System.ValueType") ->
+                Some(super, superArgs)
             | _ -> None
         | None -> None
 
     /// the fields of a class, those of its base classes first
     member this.ClassFields(tcref: TyconRef, args: TType list) : (string * TType) list =
+        let tcref = this.Own tcref
+
         let inherited =
             match this.BaseClass(tcref, args) with
             | Some(super, superArgs) -> this.ClassFields(super, superArgs)
@@ -361,14 +498,18 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
     /// the index of a class's own field in its struct
     member this.ClassField(tcref: TyconRef, args: TType list, name: string) : int =
+        let tcref = this.Own tcref
+
         let inherited =
             match this.BaseClass(tcref, args) with
             | Some(super, superArgs) -> this.ClassFields(super, superArgs).Length
             | None -> 0
 
-        1 + inherited + (tcref.AllInstanceFieldsAsList |> List.findIndex (fun f -> f.LogicalName = name))
+        this.ObjectHeader.Length + inherited + (tcref.AllInstanceFieldsAsList |> List.findIndex (fun f -> f.LogicalName = name))
 
     member this.ClassType(tcref: TyconRef, args: TType list) : int =
+        let tcref = this.Own tcref
+
         let key = "class:" + this.Key(TType_app(tcref, args, g.knownWithoutNull))
 
         match memo.TryGetValue key with
@@ -379,12 +520,9 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
                 | Some(super, superArgs) -> this.ClassType(super, superArgs)
                 | None -> this.ObjectType
 
+            // mutable to WebAssembly, also where F# is not: the constructor writes them after the allocation
             let fields =
-                [
-                    field "type" WType.I32 false
-                    // mutable to WebAssembly, also where F# is not: the constructor writes them after the allocation
-                    yield! [ for name, ty in this.ClassFields(tcref, args) -> field name (this.WType ty) true ]
-                ]
+                this.ObjectHeader @ [ for name, ty in this.ClassFields(tcref, args) -> field name (this.WType ty) true ]
 
             getOrAdd key tcref.LogicalName (fun () -> WTypeDef.Struct(fields, Some super))
 
@@ -394,7 +532,7 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
 
         getOrAdd $"expression:{super}:{shape}" "expression" (fun () ->
             WTypeDef.Struct(
-                field "type" WType.I32 false :: [ for name, ty, isMutable in fields -> field name ty isMutable ],
+                this.ObjectHeader @ [ for name, ty, isMutable in fields -> field name ty isMutable ],
                 Some super
             ))
 

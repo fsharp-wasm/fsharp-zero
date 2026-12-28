@@ -1,0 +1,79 @@
+// `when` in signatures: proven when fsz builds, run by the compiler on .NET, the oracle of this file
+module Demo
+
+/// an index that is inside
+let get (items: int[]) (i: int when 0 <= i && i < items.Length) = items[i]
+
+let first (items: int[] when items.Length > 0) = get items 0
+
+let last (items: int[]) =
+    if items.Length = 0 then -1 else get items (items.Length - 1)
+
+let middle (low: int when 0 <= low) (high: int when low < high) : (m: int when low <= m && m < high) =
+    low + (high - low) / 2
+
+let rec search (items: int[]) (wanted: int) (low: int when 0 <= low) (high: int when low <= high && high <= items.Length) : int =
+    if low >= high then
+        -1
+    else
+        let m = middle low high
+        let found = get items m
+
+        if found = wanted then m
+        elif found < wanted then search items wanted (m + 1) high
+        else search items wanted low m
+
+let clamp (low: int) (high: int when low <= high) (value: int) : (r: int when low <= r && r <= high) =
+    max low (min high value)
+
+let zeros (n: int when n >= 0) : (made: int[] when made.Length = n) = Array.zeroCreate n
+
+/// tail calls stay tail calls: deeper than any stack
+let rec count (n: int when n >= 0) (seen: int when seen >= 0 && seen <= 1000000 - n && n <= 1000000) : (total: int when total >= 0) =
+    if n = 0 then seen else count (n - 1) (seen + 1)
+
+type Grid = { Width: int; Height: int; Cells: int[] }
+
+type Board(grid: Grid) =
+    member _.At(x: int when 0 <= x, y: int when 0 <= y && x < 100) =
+        if x < grid.Width && y < grid.Height && grid.Cells.Length = 6 && grid.Width = 3 && y < 2 then
+            get grid.Cells (y * 3 + x)
+        else
+            0
+
+// F#'s own `when` means what it always did
+let largest (a: 'a when 'a: comparison) (b: 'a) = if a > b then a else b
+
+let kind (x: obj) =
+    match x with
+    | :? int as n when n > 0 -> "positive"
+    | :? int -> "number"
+    | _ -> "other"
+
+let sign x =
+    match x with
+    | n when n < 0 -> -1
+    | 0 -> 0
+    | _ -> 1
+
+[<EntryPoint>]
+let main _ =
+    let table = [| 2; 3; 5; 7; 11; 13 |]
+    printfn "%d %d" (first table) (last table)
+    printfn "%d %d" (search table 7 0 table.Length) (search table 4 0 table.Length)
+    let picked = clamp 0 (table.Length - 1) 40
+    printfn "%d %d" picked (get table picked)
+    printfn "%d %d" (zeros 3).Length (get (zeros 3) 2)
+    printfn "%d" (count 50000 0)
+    printfn "%d" (Board({ Width = 3; Height = 2; Cells = table }).At(2, 1))
+    printfn "%d %s" (largest 2 3) (largest "a" "b")
+    printfn "%s %s %s" (kind 3) (kind -3) (kind "x")
+    printfn "%d %d %d" (sign -5) (sign 0) (sign 5)
+
+    let describe: int -> string =
+        function
+        | n when n % 2 = 0 -> "even"
+        | _ -> "odd"
+
+    printfn "%s" (describe (get table 1))
+    0

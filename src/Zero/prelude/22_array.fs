@@ -123,7 +123,8 @@ let filter (f: 'a -> bool) (array: 'a[]) =
 
 let where (f: 'a -> bool) (array: 'a[]) = filter f array
 let collect (f: 'a -> 'b[]) (array: 'a[]) = ofList (ListModule.collect (fun x -> toList (f x)) (toList array))
-let concat (arrays: 'a[] list) = ofList (ListModule.collect toList arrays)
+let concat (arrays: Sequence<'a[]>) =
+    ofList (ListModule.collect toList (Sequences.toList arrays))
 let partition (f: 'a -> bool) (array: 'a[]) = filter f array, filter (fun x -> not (f x)) array
 
 let tryFindIndex (f: 'a -> bool) (array: 'a[]) =
@@ -171,6 +172,7 @@ let tryHead (array: 'a[]) = if array.Length = 0 then None else Some array.[0]
 let head (array: 'a[]) = if array.Length = 0 then emptyInput () else array.[0]
 let tryLast (array: 'a[]) = if array.Length = 0 then None else Some array.[array.Length - 1]
 let last (array: 'a[]) = if array.Length = 0 then emptyInput () else array.[array.Length - 1]
+let item (index: int) (array: 'a[]) = array.[index]
 let tryItem (index: int) (array: 'a[]) = if index < 0 || index >= array.Length then None else Some array.[index]
 let tail (array: 'a[]) = if array.Length = 0 then emptyInput () else sub array 1 (array.Length - 1)
 let skip (count: int) (array: 'a[]) = ofList (ListModule.skip count (toList array))

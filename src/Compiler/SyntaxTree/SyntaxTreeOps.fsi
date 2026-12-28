@@ -285,6 +285,9 @@ module SynInfo =
         origRhsExpr: SynExpr ->
             SynValData
 
+/// the mark of a refinement of `.fsz`, which `mkSynBinding` takes off again
+val mkRefinement: condition: SynExpr -> SynAttributes
+
 val mkSynBindingRhs:
     staticOptimizations: (SynStaticOptimizationConstraint list * SynExpr) list ->
     rhsExpr: SynExpr ->

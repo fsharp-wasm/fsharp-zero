@@ -10,7 +10,9 @@ module Operators =
     let op_PipeLeft2 (f: 'a -> 'b -> 'c) (first: 'a, second: 'b) : 'c = f first second
     let op_PipeLeft3 (f: 'a -> 'b -> 'c -> 'd) (first: 'a, second: 'b, third: 'c) : 'd = f first second third
     let seq (source: Sequence<'a>) = source
+
     let defaultArg (value: 'a option) (fallback: 'a) = match value with Some x -> x | None -> fallback
+    let defaultIfNull (fallback: 'a) (value: 'a) = match box value with null -> fallback | _ -> value
     let defaultValueArg (value: 'a voption) (fallback: 'a) = match value with ValueSome x -> x | ValueNone -> fallback
     let fst (first: 'a, _: 'b) = first
     let snd (_: 'a, second: 'b) = second
@@ -43,7 +45,19 @@ module Operators =
                     current.Value <- next
                     Some x)
 
+    let (|Null|NonNull|) (value: 'a) =
+        match box value with
+        | null -> Choice1Of2()
+        | _ -> Choice2Of2 value
+
+    let nonNull (value: 'a) =
+        match box value with
+        | null -> raise (System.NullReferenceException())
+        | _ -> value
+
     let (|Failure|_|) (error: exn) = if Wasm.exceptionKind error = 0 then Some error.Message else None
+
+    let Failure (message: string) : exn = System.Exception message
 
     let inline pown (x: ^T) (n: int) =
         let mutable result = LanguagePrimitives.GenericOne< ^T >
@@ -56,6 +70,32 @@ module Operators =
             k <- k / 2
 
         if n < 0 then LanguagePrimitives.GenericOne< ^T > / result else result
+
+module Unchecked =
+    let nonNull (value: 'a) = value
+    let equals (a: 'a) (b: 'a) : bool when 'a: equality = a = b
+
+/// `OptimizedClosures`: a function of several arguments is called with all of them at once anyway
+module FSharpFunc =
+    let Adapt (f: 'a -> 'b) = f
+
+module IntrinsicFunctions =
+    let Dispose (resource: 'T) =
+        match box resource with
+        | :? System.IDisposable as resource -> resource.Dispose()
+        | _ -> ()
+
+    /// `this` of an `as this` constructor, which must have been made
+    let CheckThis (value: 'a) =
+        match box value with
+        | null -> invalidOp "The initialization of an object or value resulted in an object or value being accessed recursively before it was fully initialized."
+        | _ -> value
+
+    let FailStaticInit () : unit =
+        invalidOp "The static initialization of a file or type resulted in a value being accessed before it was fully initialized."
+
+    let FailInit () : unit =
+        invalidOp "The initialization of an object or value resulted in an object or value being accessed recursively before it was fully initialized."
 
 module FSharpOption =
     let get_IsSome (option: 'a option) = match option with Some _ -> true | None -> false
@@ -201,6 +241,16 @@ module ValueOption =
     let count (option: 'a voption) = match option with ValueSome _ -> 1 | ValueNone -> 0
     let fold (f: 's -> 'a -> 's) (state: 's) option = match option with ValueSome x -> f state x | ValueNone -> state
     let toList (option: 'a voption) = match option with ValueSome x -> [ x ] | ValueNone -> []
+
+    let map2 (f: 'a -> 'b -> 'c) first second =
+        match first, second with
+        | ValueSome x, ValueSome y -> ValueSome(f x y)
+        | _ -> ValueNone
+
+    let map3 (f: 'a -> 'b -> 'c -> 'd) first second third =
+        match first, second, third with
+        | ValueSome x, ValueSome y, ValueSome z -> ValueSome(f x y z)
+        | _ -> ValueNone
     let toArray (option: 'a voption) = match option with ValueSome x -> [| x |] | ValueNone -> [||]
     let flatten (option: 'a voption voption) = match option with ValueSome x -> x | ValueNone -> ValueNone
 

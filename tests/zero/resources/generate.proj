@@ -1,0 +1,10 @@
+<!-- resource texts of the compiler, written by the task of this tree: -p:Task=<FSharp.Build.dll> -p:Out=<directory>/ [-p:Text=<file.txt>] -->
+<Project>
+  <UsingTask TaskName="FSharp.Build.FSharpEmbedResourceText" AssemblyFile="$(Task)" />
+  <PropertyGroup>
+    <Text Condition="'$(Text)' == ''">$(MSBuildThisFileDirectory)../../../src/Compiler/FSComp.txt</Text>
+  </PropertyGroup>
+  <Target Name="Generate">
+    <FSharpEmbedResourceText EmbeddedText="$(Text)" IntermediateOutputPath="$(Out)" />
+  </Target>
+</Project>

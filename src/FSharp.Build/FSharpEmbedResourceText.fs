@@ -394,6 +394,62 @@ open Printf
     static member SwallowResourceText: bool with get, set
     // END BOILERPLATE"
 
+    // A compiler without resources and reflection (FSZ) gets every message written into its function.  These are the
+    // same values: the resource version unescapes at run time what is unescaped here when the file is generated.
+    let FSharpLiteral (text: string) =
+        let escaped =
+            text
+                .Replace("\\", "\\\\")
+                .Replace("\"", "\\\"")
+                .Replace("\n", "\\n")
+                .Replace("\r", "\\r")
+                .Replace("\t", "\\t")
+
+        "\"" + escaped + "\""
+
+    let Unescape (text: string) =
+        text.Replace("\\n", "\n").Replace("\\t", "\t").Replace("\\r", "\r").Replace("\\\"", "\"")
+
+    /// the expression that puts the arguments into a message
+    let MessageExpression (str: string) =
+        // the pieces alternate: text, specifier, text, ...
+        let pieces = System.Text.RegularExpressions.Regex.Split(str, "(%[dxXfs%])")
+
+        let terms = ResizeArray<string>()
+        let text = System.Text.StringBuilder()
+        let mutable hole = 0
+
+        let flush () =
+            if text.Length > 0 then
+                terms.Add(FSharpLiteral(Unescape(text.ToString())))
+                text.Clear() |> ignore
+
+        pieces
+        |> Array.iteri (fun i piece ->
+            if i % 2 = 0 then
+                text.Append piece |> ignore
+            elif piece = "%%" then
+                text.Append '%' |> ignore
+            else
+                flush ()
+
+                terms.Add(
+                    match piece with
+                    | "%s" -> sprintf "a%d" hole
+                    | "%x"
+                    | "%X" -> sprintf "(sprintf \"%%x\" a%d)" hole
+                    | _ -> sprintf "(string a%d)" hole
+                )
+
+                hole <- hole + 1)
+
+        flush ()
+
+        if terms.Count = 0 then
+            "\"\""
+        else
+            FSharp.Core.String.concat " + " terms
+
     let generateResxAndSource (fileName: string) =
         try
             let printMessage fmt = Printf.ksprintf this.Log.LogMessage fmt
@@ -500,17 +556,25 @@ open Printf
                 fprintfn outSignature "namespace %s" justFileName
                 fprintfn out "%s" stringBoilerPlatePrefix
                 fprintfn outSignature "%s" stringBoilerPlatePrefix
+                fprintfn out "#if FSZ"
                 fprintfn out "type internal SR private() ="
+                fprintfn out "    static let mutable swallowResourceText = false"
+                fprintfn out "    static member SwallowResourceText with get () = swallowResourceText and set (value: bool) = swallowResourceText <- value"
+
+                let compiledMembers = ResizeArray<string>()
+                let compiledTexts = ResizeArray<string>()
+
                 fprintfn outSignature "type internal SR ="
                 fprintfn outSignature "    private new: unit -> SR"
                 let theResourceName = justFileName
-                fprintfn out "%s" (StringBoilerPlate theResourceName)
                 fprintfn outSignature "%s" StringBoilerPlateSignature
+                // the members of the resource version, written after the compiled-in ones
+                let resourceMembers = new StringWriter()
 
                 printMessage "Generating resource methods for %s" outFileName
                 // gen each resource method
                 stringInfos
-                |> Seq.iter (fun (lineNum, (optErrNum, ident), str, holes, _netFormatString) ->
+                |> Seq.iter (fun (lineNum, (optErrNum, ident), str, holes, netFormatString) ->
                     let formalArgs = new System.Text.StringBuilder()
                     let actualArgs = new System.Text.StringBuilder()
                     let mutable firstTime = true
@@ -529,9 +593,9 @@ open Printf
                         n <- n + 1
 
                     formalArgs.Append ")" |> ignore
-                    fprintfn out "    /// %s" str
+                    fprintfn resourceMembers "    /// %s" str
                     fprintfn outSignature "    /// %s" str
-                    fprintfn out "    /// (Originally from %s:%d)" fileName (lineNum + 1)
+                    fprintfn resourceMembers "    /// (Originally from %s:%d)" fileName (lineNum + 1)
                     fprintfn outSignature "    /// (Originally from %s:%d)" fileName (lineNum + 1)
 
                     let justPercentsFromFormatString =
@@ -553,8 +617,21 @@ open Printf
                         | None -> ""
                         | Some n -> sprintf "%d, " n
 
+                    compiledMembers.Add(
+                        sprintf
+                            "    static member %s%s = (%sif swallowResourceText then sprintf \"%s\" %s else %s)"
+                            ident
+                            (formalArgs.ToString())
+                            errPrefix
+                            justPercentsFromFormatString
+                            (actualArgs.ToString())
+                            (MessageExpression str)
+                    )
+
+                    compiledTexts.Add(sprintf "        | %s -> Some %s" (FSharpLiteral ident) (FSharpLiteral netFormatString))
+
                     fprintfn
-                        out
+                        resourceMembers
                         "    static member %s%s = (%sGetStringFunc(\"%s\",\"%s\") %s)"
                         ident
                         (formalArgs.ToString())
@@ -579,6 +656,23 @@ open Printf
 
                     fprintfn outSignature "%s" signatureMember)
 
+                for line in compiledMembers do
+                    fprintfn out "%s" line
+
+                fprintfn out "    static member GetTextOpt(key: string) : string option ="
+                fprintfn out "        match key with"
+
+                for line in compiledTexts do
+                    fprintfn out "%s" line
+
+                fprintfn out "        | _ -> None"
+                fprintfn out "    /// nothing can be missing: the messages are part of the functions"
+                fprintfn out "    static member RunStartupValidation() = ()"
+                fprintfn out "#else"
+                fprintfn out "type internal SR private() ="
+                fprintfn out "%s" (StringBoilerPlate theResourceName)
+                out.Write(resourceMembers.ToString())
+
                 printMessage "Generating .resx for %s" outFileName
                 fprintfn out ""
                 // gen validation method
@@ -592,6 +686,7 @@ open Printf
                     fprintfn out "        ignore(GetString(\"%s\"))" ident)
 
                 fprintfn out "        ()" // in case there are 0 strings, we need the generated code to parse
+                fprintfn out "#endif"
                 // gen to resx
                 let xd = new System.Xml.XmlDocument()
                 xd.LoadXml(xmlBoilerPlateString)

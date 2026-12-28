@@ -1,5 +1,8 @@
 /// fsz build <file.fs>... [-o app.wasm] [--wat]
+/// fsz build --native <file.fs>... [-o app]     a native program with our own memory management, through LLVM
+///           --trust-proofs    what is proven is not checked again when the program runs
 /// fsz check <file.fs>...      everything the back end cannot compile yet, most frequent first
+///           --places          each place of each gap, not only the first
 /// fsz dump  <file.fs>...      the typed tree the back end sees, one binding after the other
 /// fsz run   <app.wasm>        on Wasmtime or Node
 module internal FSharp.Zero.Wasm.Program
@@ -17,10 +20,12 @@ type private Options =
         Sources: string list
         Output: string
         Wat: bool
+        Native: bool
+        TrustProofs: bool
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat]\n       fsz check <file.fs>...\n       fsz dump <file.fs>...\n       fsz run <app.wasm>"
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat] [--trust-proofs]\n       fsz build --native <file.fs>... [-o <app>] [--trust-proofs]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run [--dir <directory>]... <app.wasm> [argument]..."
     2
 
 let rec private parse (options: Options) (arguments: string list) =
@@ -28,6 +33,8 @@ let rec private parse (options: Options) (arguments: string list) =
     | [] when not options.Sources.IsEmpty -> Some options
     | "-o" :: path :: rest -> parse { options with Output = path } rest
     | "--wat" :: rest -> parse { options with Wat = true } rest
+    | "--native" :: rest -> parse { options with Native = true } rest
+    | "--trust-proofs" :: rest -> parse { options with TrustProofs = true } rest
     | source :: rest when not (source.StartsWith "-") ->
         parse
             { options with
@@ -37,8 +44,13 @@ let rec private parse (options: Options) (arguments: string list) =
     | _ -> None
 
 /// the module of a checked program, and the compiler that made it; `computed` as in `Compile.Compiler`
-let private compile (program: Frontend.Checked) (start: Compile.Start) (computed: int64 array option) =
-    let compiler = Compile.Compiler(program.Globals, ?computed = computed)
+let private compile
+    (program: Frontend.Checked)
+    (start: Compile.Start)
+    (computed: int64 array option)
+    (trusted: Collections.Generic.HashSet<string> option)
+    =
+    let compiler = Compile.Compiler(program.Globals, ?computed = computed, ?trusted = trusted)
 
     let lowered =
         compiler.Program(program.Files, start)
@@ -67,7 +79,7 @@ let private temporary complete (run: string -> 'T) =
 
 /// builds the guards as a module of their own and runs it: the build fails if one of them does not hold
 let private guard (program: Frontend.Checked) =
-    match temporary (snd (compile program Compile.Start.Guards None)) Engine.run with
+    match temporary (snd (compile program Compile.Start.Guards None None)) Engine.run with
     | Ok 0 -> true
     | Ok _ ->
         eprintfn "fsz: the guards of this program do not hold"
@@ -94,11 +106,44 @@ let private evaluate (program: Frontend.Checked) : int64 array option =
         eprintfn "fsz: %s" reason
         None
 
-    match temporary (snd (compile program Compile.Start.Evaluate None)) (Engine.runReading read) with
+    match temporary (snd (compile program Compile.Start.Evaluate None None)) (Engine.runReading read) with
     | Ok 0 when scalars.Count <= Comptime.Limit -> Some(scalars.ToArray())
     | Ok 0 -> failed $"the Comptime values consist of more than {Comptime.Limit} scalars"
     | Ok _ -> failed "a Comptime value could not be computed"
     | Error reason -> failed $"the Comptime values cannot be computed: {reason}"
+
+let private report (m: range) (message: string) =
+    eprintfn "%s(%d,%d): error: %s" m.FileName m.StartLine (m.StartColumn + 1) message
+
+/// proves the contracts of the program's own files, and reports what it cannot; with `accesses`, the array accesses
+/// that are proven to stay inside as well
+let private prove (program: Frontend.Checked) (accesses: bool) =
+    let own = [ for file, isLibrary in program.Files do if not isLibrary then file ]
+    let failures, inside = Contracts.verify program.Globals accesses own
+
+    for m, message in failures do
+        report m message
+
+    if failures.IsEmpty then Some inside else None
+
+/// what `[<InPlace>]` promises, checked on the module the program became
+let private inPlace (compiler: Compile.Compiler) complete =
+    let marked = dict compiler.InPlace
+    let names = [ for name, _ in compiler.InPlace -> name ]
+
+    let failures =
+        InPlace.check compiler.GrowsOnly names complete
+        |> List.map (fun (name, what) -> marked[name], what)
+        // each instance of a generic function is checked, and reports the same
+        |> List.distinctBy (fun (v, what) -> v.Stamp, what)
+
+    for v, what in failures do
+        report v.Range $"`{v.DisplayName}` is [<InPlace>], but {what}"
+
+    for v in compiler.MisplacedInPlace do
+        report v.Range $"[<InPlace>] is for a function that is called by name, which `{v.DisplayName}` is not"
+
+    failures.IsEmpty && compiler.MisplacedInPlace.IsEmpty
 
 let private build (options: Options) =
     match Frontend.check options.Sources with
@@ -106,43 +151,62 @@ let private build (options: Options) =
         errors |> List.iter (eprintfn "%O")
         1
     | Ok program ->
+        match prove program (options.TrustProofs && options.Native) with
+        | None -> 1
+        | Some inside ->
         try
-            let compiler, complete = compile program Compile.Start.Program None
+            // an engine checks its arrays whatever was proven: only the native program can leave that out
+            let trusted = if options.TrustProofs then Some inside else None
+            let compile = compile program Compile.Start.Program
+            let compiler, complete = compile None trusted
 
             // the module is compiled again around the values the build computed
             let complete =
                 if compiler.HasComptime then
-                    evaluate program
-                    |> Option.map (Some >> compile program Compile.Start.Program >> snd)
+                    evaluate program |> Option.map (fun values -> compile (Some values) trusted)
                 else
-                    Some complete
+                    Some(compiler, complete)
 
             match complete with
-            | Some complete when not compiler.HasGuards || guard program ->
-                write options.Output complete
+            | Some(compiler, complete) when inPlace compiler complete && (not compiler.HasGuards || guard program) ->
+                if options.Native then
+                    Native.build options.Output compiler.GrowsOnly complete
+                else
+                    let complete = Loops.selfTail complete
+                    write options.Output complete
 
-                if options.Wat then
-                    File.WriteAllText(Path.ChangeExtension(options.Output, ".wat"), WasmGc.Emit.Wat.moduleToWat complete)
+                    if options.Wat then
+                        File.WriteAllText(Path.ChangeExtension(options.Output, ".wat"), WasmGc.Emit.Wat.moduleToWat complete)
 
-                0
+                    0
             | _ -> 1
         with Unsupported(what, range) ->
             eprintfn "%s(%d,%d): fsz does not compile yet: %s" range.FileName range.StartLine (range.StartColumn + 1) what
             1
 
-let private run (wasm: string) =
-    match Engine.run wasm with
+/// `run [--dir <directory>]... <module> [argument]...`: the program sees the working directory and what `--dir` names
+let rec private run (directories: string list) (rest: string list) =
+    match rest with
+    | "--dir" :: directory :: more -> run (Path.GetFullPath directory :: directories) more
+    | wasm :: arguments -> execute (Environment.CurrentDirectory :: List.rev directories) wasm arguments
+    | [] -> usage ()
+
+and private execute directories wasm arguments =
+    match Engine.runIn directories wasm arguments with
     | Ok exitCode -> exitCode
     | Error reason ->
         eprintfn "fsz: %s" reason
         2
 
-let private check (sources: string list) =
+let private check (arguments: string list) =
+    let everywhere, sources = arguments |> List.partition ((=) "--places")
+
     match Frontend.check sources with
     | Error errors ->
         errors |> List.iter (eprintfn "%O")
         1
     | Ok checkedProgram ->
+        let proven = (prove checkedProgram false).IsSome
         let found = ResizeArray<string * range>()
         let survey range what = found.Add((what, range))
 
@@ -153,10 +217,19 @@ let private check (sources: string list) =
             found.Add(($"internal: {error.Message}", Range.range0))
 
         for what, places in found |> Seq.distinct |> Seq.groupBy fst |> Seq.sortByDescending (snd >> Seq.length) do
-            let _, first = Seq.head places
-            printfn "%4d  %s  (%s:%d)" (Seq.length places) what (Path.GetFileName first.FileName) first.StartLine
+            let shown = if everywhere.IsEmpty then Seq.truncate 1 places else places
 
-        if found.Count = 0 then 0 else 1
+            printfn
+                "%4d  %s  (%s)"
+                (Seq.length places)
+                what
+                (String.concat " " [ for _, m in shown -> $"{Path.GetFileName m.FileName}:{m.StartLine}" ])
+
+        let inPlace () =
+            let compiler, complete = compile checkedProgram Compile.Start.Program None None
+            inPlace compiler complete
+
+        if found.Count = 0 && proven && inPlace () then 0 else 1
 
 let private dump (sources: string list) =
     let rec contents definitions =
@@ -190,14 +263,18 @@ let main argv =
             parse
                 {
                     Sources = []
-                    Output = "app.wasm"
+                    Output = ""
                     Wat = false
+                    Native = false
+                    TrustProofs = false
                 }
                 rest
         with
-        | Some options -> build options
+        | Some options ->
+            let output = if options.Native then "app" else "app.wasm"
+            build (if options.Output = "" then { options with Output = output } else options)
         | None -> usage ()
     | "check" :: (_ :: _ as sources) -> check sources
     | "dump" :: (_ :: _ as sources) -> dump sources
-    | [ "run"; wasm ] -> run wasm
+    | "run" :: rest -> run [] rest
     | _ -> usage ()

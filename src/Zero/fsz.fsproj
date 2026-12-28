@@ -39,12 +39,22 @@
     <Compile Include="Printer.fs" />
     <Compile Include="Domain.fs" />
     <Compile Include="Comptime.fs" />
+    <Compile Include="Symbols.fs" />
+    <Compile Include="Prover.fs" />
+    <Compile Include="Contracts.fs" />
     <Compile Include="Compile.fs" />
+    <Compile Include="Native/Ownership.fs" />
+    <Compile Include="Native/Borrow.fs" />
+    <Compile Include="Native/InPlace.fs" />
+    <Compile Include="Native/Llvm.fs" />
+    <Compile Include="Native/Native.fs" />
     <Compile Include="Frontend.fs" />
     <Compile Include="Engine.fs" />
+    <Compile Include="Loops.fs" />
     <Compile Include="Program.fs" />
 
     <None Include="wasi.mjs" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="Native/runtime.ll" CopyToOutputDirectory="PreserveNewest" Link="native/runtime.ll" />
     <!-- the base library of compiled programs: F# source, compiled together with every program -->
     <None Include="prelude/*.fs" CopyToOutputDirectory="PreserveNewest" LinkBase="prelude" />
     <!-- what our own core library already has is compiled from there -->
@@ -52,6 +62,21 @@
       Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Math/ParseHelpers.fs"
       CopyToOutputDirectory="PreserveNewest"
       Link="prelude/13_parse.fs"
+    />
+    <None
+      Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Text/Unicode.fs"
+      CopyToOutputDirectory="PreserveNewest"
+      Link="prelude/18_unicode.fs"
+    />
+    <None
+      Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Collections/Map.fs"
+      CopyToOutputDirectory="PreserveNewest"
+      Link="prelude/14_map.fs"
+    />
+    <None
+      Include="../../vendor/fsharp-wasm-core/FSharp.Wasm.Core/Collections/Set.fs"
+      CopyToOutputDirectory="PreserveNewest"
+      Link="prelude/14_set.fs"
     />
   </ItemGroup>
 

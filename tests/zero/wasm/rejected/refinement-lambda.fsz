@@ -1,0 +1,7 @@
+// expect: WhenNeedsANamedFunction
+module Demo
+
+let positive = fun (x: int when x > 0) -> x
+
+[<EntryPoint>]
+let main _ = positive -1

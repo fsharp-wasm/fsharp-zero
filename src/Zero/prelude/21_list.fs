@@ -24,12 +24,13 @@ type private Builder<'a>() =
     let mutable first: 'a list = []
     let mutable last: 'a list = []
 
-    member _.Add(value: 'a) =
-        let cell = [ value ]
-
+    /// takes a list of one as the next cell
+    member _.Link(cell: 'a list) =
         if last.IsEmpty then first <- cell else Wasm.setTail last cell
 
         last <- cell
+
+    member this.Add(value: 'a) = this.Link [ value ]
 
     /// ends the list with `rest`, which is shared and not copied
     member _.Close(rest: 'a list) : 'a list =
@@ -39,21 +40,28 @@ type private Builder<'a>() =
             Wasm.setTail last rest
             first
 
+// The functions that give a list of what they read walk it with `match` and make each cell in the same function
+// (`Link`, not `Add`): natively the cell just taken apart is then built into again, where nothing else holds the list.
+
 let rev (list: 'a list) =
-    let mutable result = []
+    let rec go result list =
+        match list with
+        | x :: rest -> go (x :: result) rest
+        | [] -> result
 
-    for x in list do
-        result <- x :: result
-
-    result
+    go [] list
 
 let append (first: 'a list) (second: 'a list) =
     let result = Builder<'a>()
 
-    for x in first do
-        result.Add x
+    let rec go list =
+        match list with
+        | x :: rest ->
+            result.Link [ x ]
+            go rest
+        | [] -> result.Close second
 
-    result.Close second
+    go first
 
 let singleton (value: 'a) = [ value ]
 let ofSeq (source: Sequence<'a>) = Sequences.toList source
@@ -62,20 +70,26 @@ let toSeq (list: 'a list) = Sequences.ofList list
 let map (f: 'a -> 'b) (list: 'a list) =
     let result = Builder<'b>()
 
-    for x in list do
-        result.Add(f x)
+    let rec go list =
+        match list with
+        | x :: rest ->
+            result.Link [ f x ]
+            go rest
+        | [] -> result.Close []
 
-    result.Close []
+    go list
 
 let mapi (f: int -> 'a -> 'b) (list: 'a list) =
     let result = Builder<'b>()
-    let mutable i = 0
 
-    for x in list do
-        result.Add(f i x)
-        i <- i + 1
+    let rec go i list =
+        match list with
+        | x :: rest ->
+            result.Link [ f i x ]
+            go (i + 1) rest
+        | [] -> result.Close []
 
-    result.Close []
+    go 0 list
 
 let map2 (f: 'a -> 'b -> 'c) (first: 'a list) (second: 'b list) =
     let rec go a b result =
@@ -144,22 +158,31 @@ let scan (f: 's -> 'a -> 's) (state: 's) (list: 'a list) =
 let filter (f: 'a -> bool) (list: 'a list) =
     let result = Builder<'a>()
 
-    for x in list do
-        if f x then result.Add x
+    let rec go list =
+        match list with
+        | x :: rest ->
+            if f x then result.Link [ x ]
+            go rest
+        | [] -> result.Close []
 
-    result.Close []
+    go list
 
 let where (f: 'a -> bool) (list: 'a list) = filter f list
 
 let choose (f: 'a -> 'b option) (list: 'a list) =
     let result = Builder<'b>()
 
-    for x in list do
-        match f x with
-        | Some y -> result.Add y
-        | None -> ()
+    let rec go list =
+        match list with
+        | x :: rest ->
+            match f x with
+            | Some y -> result.Link [ y ]
+            | None -> ()
 
-    result.Close []
+            go rest
+        | [] -> result.Close []
+
+    go list
 
 let partition (f: 'a -> bool) (list: 'a list) =
     let mutable yes = []
@@ -179,7 +202,7 @@ let collect (f: 'a -> 'b list) (list: 'a list) =
 
     result.Close []
 
-let concat (lists: 'a list list) = collect id lists
+let concat (lists: Sequence<'a list>) = collect id (Sequences.toList lists)
 
 let init (count: int) (f: int -> 'a) =
     if count < 0 then invalidArg "count" "The input must be non-negative."
@@ -290,6 +313,20 @@ let truncate (count: int) (list: 'a list) =
         | [] -> ()
 
     rev result
+
+/// `list.[first .. last]`: what of that range the list has
+let slice (list: 'a list) (first: int option) (last: int option) : 'a list =
+    let first = max 0 (defaultArg first 0)
+    let mutable rest = list
+    let mutable at = 0
+
+    while at < first && not rest.IsEmpty do
+        rest <- rest.Tail
+        at <- at + 1
+
+    match last with
+    | None -> rest
+    | Some last -> truncate (last - first + 1) rest
 
 let skip (count: int) (list: 'a list) =
     let mutable rest = list

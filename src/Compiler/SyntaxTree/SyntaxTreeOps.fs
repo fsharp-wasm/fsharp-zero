@@ -810,10 +810,118 @@ let mkSynBindingRhs staticOptimizations rhsExpr mRhs retInfo =
 
     rhsExpr, retTyOpt
 
+// ── refinements of `.fsz` ────────────────────────────────────────────────────
+// `(i: int when c)` and `: (r: int when c)` are carried by the parser as an attribute whose argument is `c`, and the
+// binding they belong to starts with `requires c` and ends in `ensures (fun r -> c)`.  Where no binding takes the
+// attribute off again, its name is what the error says
+[<Literal>]
+let private Refinement = "WhenNeedsANamedFunction"
+
+let mkRefinement (condition: SynExpr) : SynAttributes =
+    let m = condition.Range
+
+    mkAttributeList
+        [
+            {
+                TypeName = SynLongIdent([ Ident(Refinement, m) ], [], [ None ])
+                ArgExpr = condition
+                Target = None
+                AppliesToGetterAndSetter = false
+                Range = m
+            }
+        ]
+        m
+
+/// the condition of the refinement among `attributes`, and the other attributes
+let private takeRefinement (attributes: SynAttributes) =
+    let isRefinement (a: SynAttribute) =
+        match a.TypeName with
+        | SynLongIdent([ name ], _, _) -> name.idText = Refinement
+        | _ -> false
+
+    let condition =
+        attributes
+        |> List.tryPick (fun list -> list.Attributes |> List.tryFind isRefinement)
+        |> Option.map (fun a -> a.ArgExpr)
+
+    condition, attributes |> List.filter (fun list -> not (List.exists isRefinement list.Attributes))
+
+/// a pattern without its refinements, and their conditions from left to right
+let rec private unrefine (pat: SynPat) : SynPat * SynExpr list =
+    match pat with
+    | SynPat.Paren(p, m) ->
+        let p, conditions = unrefine p
+        SynPat.Paren(p, m), conditions
+    | SynPat.Tuple(isStruct, pats, commas, m) ->
+        let pats, conditions = List.unzip (List.map unrefine pats)
+        SynPat.Tuple(isStruct, pats, commas, m), List.concat conditions
+    | SynPat.Attrib(p, attributes, m) ->
+        let condition, others = takeRefinement attributes
+        let p, conditions = unrefine p
+        let p = if others.IsEmpty then p else SynPat.Attrib(p, others, m)
+        p, conditions @ Option.toList condition
+    | SynPat.Typed(p, ty, m) ->
+        let p, conditions = unrefine p
+        SynPat.Typed(p, ty, m), conditions
+    | _ -> pat, []
+
+/// `global.FSharp.Zero.Refinements.<name> (argument)`
+let private refinementCall (name: string) (argument: SynExpr) (m: range) =
+    let path =
+        [ MangledGlobalName; "FSharp"; "Zero"; "Refinements"; name ]
+        |> List.map (fun part -> Ident(part, m))
+
+    let func =
+        SynExpr.LongIdent(false, SynLongIdent(path, List.replicate 4 m, List.replicate 5 None), None, m)
+
+    SynExpr.App(ExprAtomicFlag.NonAtomic, false, func, SynExpr.Paren(argument, m, Some m, m), m)
+
+/// the head pattern, the body and the result's annotation of a binding without refinements, the body checking them
+let private refine (headPat: SynPat) (retInfo: (range option * SynReturnInfo) option) (body: SynExpr) =
+    let headPat, requirements =
+        match headPat with
+        | SynPat.LongIdent(name, extra, typars, SynArgPats.Pats pats, access, m) ->
+            let pats, conditions = List.unzip (List.map unrefine pats)
+            SynPat.LongIdent(name, extra, typars, SynArgPats.Pats pats, access, m), List.concat conditions
+        | _ -> headPat, []
+
+    let retInfo, body =
+        match retInfo with
+        | Some(mColon, SynReturnInfo((ty, SynArgInfo(attributes, optional, Some result)), m)) ->
+            match takeRefinement attributes with
+            | Some condition, others ->
+                let at = condition.Range.MakeSynthetic()
+                let parameter = SynPat.Typed(SynPat.Named(SynIdent(result, None), false, None, result.idRange), ty, result.idRange)
+
+                let promise =
+                    mkSynFunMatchLambdas (SynArgNameGenerator()) false at [ parameter ] None condition
+
+                let ensures = refinementCall "ensures" promise at
+
+                let body =
+                    SynExpr.App(ExprAtomicFlag.NonAtomic, false, ensures, SynExpr.Paren(body, at, Some at, body.Range), body.Range)
+
+                Some(mColon, SynReturnInfo((ty, SynArgInfo(others, optional, None)), m)), body
+            | None, _ -> retInfo, body
+        | _ -> retInfo, body
+
+    let body =
+        List.foldBack
+            (fun (condition: SynExpr) rest ->
+                let check = refinementCall "requires" condition (condition.Range.MakeSynthetic())
+
+                SynExpr.Sequential(DebugPointAtSequential.SuppressNeither, true, check, rest, rest.Range, SynExprSequentialTrivia.Zero))
+            requirements
+            body
+
+    headPat, retInfo, body
+
 let mkSynBinding
     (xmlDoc: PreXmlDoc, headPat)
     (vis, isInline, isMutable, mBind, spBind, retInfo, origRhsExpr, mRhs, staticOptimizations, attrs, memberFlagsOpt, trivia)
     =
+    let headPat, retInfo, origRhsExpr = refine headPat retInfo origRhsExpr
+
     let info =
         SynInfo.InferSynValData(memberFlagsOpt, Some headPat, Option.map snd retInfo, origRhsExpr)
 

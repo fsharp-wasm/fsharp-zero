@@ -112,19 +112,16 @@ let int64ToString (value: int64) : string =
 
 // ── output ───────────────────────────────────────────────────────────────────
 
-/// Memory: [0] the iovec {pointer, length}, [8] the bytes written, [16..] the text as UTF-8
-let write (fd: int) (text: string) : unit =
-    let missing = 16 + 3 * text.Length - Wasm.memorySize () * 65536
+/// the linear memory holds at least so many bytes
+let reserve (bytes: int) : unit =
+    let missing = bytes - Wasm.memorySize () * 65536
 
     if missing > 0 then
         Wasm.memoryGrow ((missing + 65535) / 65536) |> ignore
 
-    let mutable at = 16
+/// the UTF-8 bytes of a text, one after the other; half a surrogate pair is U+FFFD
+let utf8 (text: string) (put: int -> unit) : unit =
     let mutable i = 0
-
-    let put (b: int) =
-        Wasm.store8 at b
-        at <- at + 1
 
     while i < text.Length do
         let mutable c = int text.[i]
@@ -151,14 +148,46 @@ let write (fd: int) (text: string) : unit =
             put (0x80 ||| ((c >>> 6) &&& 0x3F))
             put (0x80 ||| (c &&& 0x3F))
 
-    let mutable sent = 16
+let toMemory (at: int) (bytes: byte[]) : unit =
+    reserve (at + bytes.Length)
 
-    while sent < at do
+    for i in 0 .. bytes.Length - 1 do
+        Wasm.store8 (at + i) (int bytes.[i])
+
+let fromMemory (at: int) (count: int) : byte[] =
+    let bytes = Array.zeroCreate<byte> count
+
+    for i in 0 .. count - 1 do
+        bytes.[i] <- byte (Wasm.load8 (at + i))
+
+    bytes
+
+/// Writes the memory from `start` up to `finish` to a file; the error number, or 0.
+/// Memory: [0] the iovec {pointer, length}, [8] the bytes written
+let send (fd: int) (start: int) (finish: int) : int =
+    let mutable sent = start
+    let mutable errno = 0
+
+    while errno = 0 && sent < finish do
         Wasm.store32 0 sent
-        Wasm.store32 4 (at - sent)
+        Wasm.store32 4 (finish - sent)
+        errno <- Wasm.fdWrite fd 0 1 8
 
-        if Wasm.fdWrite fd 0 1 8 <> 0 then sent <- at
-        else sent <- sent + Wasm.load32 8
+        if errno = 0 then
+            sent <- sent + Wasm.load32 8
+
+    errno
+
+/// the text goes to [16..] as UTF-8
+let write (fd: int) (text: string) : unit =
+    reserve (16 + 3 * text.Length)
+    let mutable at = 16
+
+    utf8 text (fun b ->
+        Wasm.store8 at b
+        at <- at + 1)
+
+    send fd 16 at |> ignore
 
 let writeLine (fd: int) (text: string) : unit = write fd (concat text "\n")
 
@@ -276,6 +305,14 @@ let private exceptionName (kind: int) =
     | 7 -> "System.ArgumentOutOfRangeException"
     | 8 -> "System.NotSupportedException"
     | 9 -> "System.OverflowException"
+    | 10 -> "System.NullReferenceException"
+    | 11 -> "System.IndexOutOfRangeException"
+    | 12 -> "System.ObjectDisposedException"
+    | 13 -> "System.OperationCanceledException"
+    | 14 -> "System.IO.IOException"
+    | 15 -> "System.IO.FileNotFoundException"
+    | 16 -> "System.IO.DirectoryNotFoundException"
+    | 17 -> "System.UnauthorizedAccessException"
     | _ -> "System.Exception"
 
 /// what .NET prints for an exception nobody caught, and its exit code on Unix
@@ -292,3 +329,51 @@ let hashString (text: string) : int =
             h <- (h ^^^ int text.[i]) * 16777619
 
     h
+
+// ── bytes ────────────────────────────────────────────────────────────────────
+
+/// the `count` low bytes of a number, least significant first
+let bytesOf (value: int64) (count: int) : byte[] =
+    let bytes = Array.zeroCreate<byte> count
+
+    for i in 0 .. count - 1 do
+        bytes.[i] <- byte (value >>> (8 * i))
+
+    bytes
+
+/// the number whose `count` low bytes start at `at`, least significant first
+let numberAt (bytes: byte[]) (at: int) (count: int) : int64 =
+    if at < 0 || at >= bytes.Length then
+        raise (
+            System.ArgumentOutOfRangeException(
+                "startIndex",
+                "Index was out of range. Must be non-negative and less than the size of the collection."
+            )
+        )
+
+    if count > bytes.Length - at then
+        invalidArg "value" "The array starting from the specified index is not long enough to read a value of the specified type."
+
+    let mutable value = 0L
+
+    for i in count - 1 .. -1 .. 0 do
+        value <- (value <<< 8) ||| int64 bytes.[at + i]
+
+    value
+
+/// as `BitConverter.ToString`: `0F-A0`
+let hexOfBytes (bytes: byte[]) : string =
+    if bytes.Length = 0 then
+        ""
+    else
+        let digit (n: int) = char (if n < 10 then 48 + n else 55 + n)
+        let chars = Array.zeroCreate<char> (3 * bytes.Length - 1)
+
+        for i in 0 .. bytes.Length - 1 do
+            chars.[3 * i] <- digit (int bytes.[i] >>> 4)
+            chars.[3 * i + 1] <- digit (int bytes.[i] &&& 15)
+
+            if i < bytes.Length - 1 then
+                chars.[3 * i + 2] <- '-'
+
+        Wasm.asString chars

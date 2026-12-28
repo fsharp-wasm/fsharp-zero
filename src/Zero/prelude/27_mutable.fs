@@ -21,7 +21,11 @@ type Dictionary<'K, 'V> =
       /// slots ever taken, the freed ones among them
       mutable Filled: int
       mutable Free: int
-      mutable Freed: int }
+      mutable Freed: int
+      /// None for the structural equality and hash of the key, which then cost no call through a comparer
+      Comparer: System.Collections.Generic.IEqualityComparer<'K> option }
+
+type ConditionalWeakTable<'K, 'V> = { Entries: Dictionary<'K, 'V> }
 
 type HashSet<'T> = { Table: Dictionary<'T, unit> }
 
@@ -92,6 +96,10 @@ module ResizeArrays =
 
     let Clear_ (list: ResizeArray<'T>) = list.Count <- 0
     let ToArray_ (list: ResizeArray<'T>) = ArrayModule.sub list.Items 0 list.Count
+
+    /// over the elements the list has now
+    let GetEnumerator_ (list: ResizeArray<'T>) =
+        Sequences.getEnumerator (Sequences.ofArray (ToArray_ list))
 
     let items (list: ResizeArray<'T>) : 'T list =
         let mutable result = []
@@ -178,28 +186,96 @@ module ResizeArrays =
     let private replace (list: ResizeArray<'T>) (items: 'T[]) = ArrayModule.blit items 0 list.Items 0 list.Count
     let Sort_ (list: ResizeArray<'T>) = replace list (ArrayModule.sort (ToArray_ list))
     let Sort_f (list: ResizeArray<'T>) (compareWith: 'T -> 'T -> int) = replace list (ArrayModule.sortWith compareWith (ToArray_ list))
+
+    let Sort_o (list: ResizeArray<'T>) (comparer: System.Collections.Generic.IComparer<'T>) =
+        Sort_f list (fun a b -> comparer.Compare(a, b))
     let Reverse_ (list: ResizeArray<'T>) = replace list (ArrayModule.rev (ToArray_ list))
 
+module HashIdentity =
+    let Structural<'T when 'T: equality> : System.Collections.Generic.IEqualityComparer<'T> =
+        { new System.Collections.Generic.IEqualityComparer<'T> with
+            member _.Equals(a, b) = a = b
+            member _.GetHashCode a = hash a }
+
+    let Reference<'T> : System.Collections.Generic.IEqualityComparer<'T> =
+        { new System.Collections.Generic.IEqualityComparer<'T> with
+            member _.Equals(a, b) = System.Object.ReferenceEquals(box a, box b)
+            member _.GetHashCode a = Wasm.identityHash a }
+
+    let FromFunctions (hashOf: 'T -> int) (same: 'T -> 'T -> bool) : System.Collections.Generic.IEqualityComparer<'T> =
+        { new System.Collections.Generic.IEqualityComparer<'T> with
+            member _.Equals(a, b) = same a b
+            member _.GetHashCode a = hashOf a }
+
+module ComparisonIdentity =
+    let FromFunction (order: 'T -> 'T -> int) : System.Collections.Generic.IComparer<'T> =
+        { new System.Collections.Generic.IComparer<'T> with
+            member _.Compare(a, b) = order a b }
+
+    let Structural<'T when 'T: comparison> : System.Collections.Generic.IComparer<'T> = FromFunction compare
+
+/// `Comparer<'T>.Create`
+module Comparers =
+    let Create_f (order: 'T -> 'T -> int) = ComparisonIdentity.FromFunction order
+    let Compare_xx (comparer: System.Collections.Generic.IComparer<'T>) (a: 'T) (b: 'T) = comparer.Compare(a, b)
+
+/// the two ordinal comparers of `System.StringComparer`: equality, hash and order
+module StringComparers =
+    let private make (same: string -> string -> bool) (hashOf: string -> int) (order: string -> string -> int) =
+        { new System.Collections.Generic.IEqualityComparer<string> with
+            member _.Equals(a, b) = same a b
+            member _.GetHashCode a = hashOf a
+          interface System.Collections.Generic.IComparer<string> with
+            member _.Compare(a, b) = order a b }
+
+    let private ordinal = make (=) hash compare
+
+    let private upper (text: string) =
+        if isNull text then text else text.ToUpperInvariant()
+
+    let private ordinalIgnoreCase =
+        make (fun a b -> upper a = upper b) (fun a -> hash (upper a)) (fun a b -> compare (upper a) (upper b))
+
+    let get_Ordinal_ () = ordinal
+    let get_OrdinalIgnoreCase_ () = ordinalIgnoreCase
+
 module Dictionaries =
-    let private empty (capacity: int) : Dictionary<'K, 'V> =
+    let private empty (capacity: int) comparer : Dictionary<'K, 'V> =
         { Buckets = Array.zeroCreate capacity
           Slots = Array.zeroCreate capacity
           Filled = 0
           Free = -1
-          Freed = 0 }
+          Freed = 0
+          Comparer = comparer }
 
-    let New_ () : Dictionary<'K, 'V> = empty 4
-    let New_i (capacity: int) : Dictionary<'K, 'V> = empty (if capacity > 4 then capacity else 4)
+    let private atLeast (capacity: int) = if capacity > 4 then capacity else 4
+
+    let New_ () : Dictionary<'K, 'V> = empty 4 None
+    let New_i (capacity: int) : Dictionary<'K, 'V> = empty (atLeast capacity) None
+    let New_e (comparer: System.Collections.Generic.IEqualityComparer<'K>) : Dictionary<'K, 'V> = empty 4 (Some comparer)
+
+    let New_ie (capacity: int) (comparer: System.Collections.Generic.IEqualityComparer<'K>) : Dictionary<'K, 'V> =
+        empty (atLeast capacity) (Some comparer)
+
+    let private hashOf (table: Dictionary<'K, 'V>) (key: 'K) =
+        match table.Comparer with
+        | None -> hash key
+        | Some comparer -> comparer.GetHashCode key
+
+    let private same (table: Dictionary<'K, 'V>) (a: 'K) (b: 'K) =
+        match table.Comparer with
+        | None -> a = b
+        | Some comparer -> comparer.Equals(a, b)
 
     // a bucket holds the slot's number plus one, so that 0 is empty
     let private bucket (table: Dictionary<'K, 'V>) (hash: int) =
         (hash &&& 2147483647) % table.Buckets.Length
 
     let private find (table: Dictionary<'K, 'V>) (key: 'K) =
-        let h = hash key
+        let h = hashOf table key
         let mutable i = table.Buckets.[bucket table h] - 1
 
-        while i >= 0 && not (table.Slots.[i].Hash = h && table.Slots.[i].Key = key) do
+        while i >= 0 && not (table.Slots.[i].Hash = h && same table table.Slots.[i].Key key) do
             i <- table.Slots.[i].Next
 
         i
@@ -230,7 +306,7 @@ module Dictionaries =
                 table.Filled <- table.Filled + 1
                 table.Filled - 1
 
-        table.Slots.[i] <- { Hash = hash key; Next = -1; Key = key; Value = value; Used = true }
+        table.Slots.[i] <- { Hash = hashOf table key; Next = -1; Key = key; Value = value; Used = true }
         link table i
 
     let set_Item_xx (table: Dictionary<'K, 'V>) (key: 'K) (value: 'V) =
@@ -251,6 +327,13 @@ module Dictionaries =
 
     let ContainsKey_x (table: Dictionary<'K, 'V>) (key: 'K) = find table key >= 0
 
+    // `ConcurrentDictionary` is this table too: there are no threads.  Its constructors also take a number of them,
+    // and its own order of enumeration is unspecified.
+    let New_ii (_: int) (capacity: int) : Dictionary<'K, 'V> = New_i capacity
+
+    let New_iie (_: int) (capacity: int) (comparer: System.Collections.Generic.IEqualityComparer<'K>) : Dictionary<'K, 'V> =
+        New_ie capacity comparer
+
     let get_Item_x (table: Dictionary<'K, 'V>) (key: 'K) =
         match find table key with
         | -1 -> Wasm.keyNotFound "The given key was not present in the dictionary."
@@ -266,12 +349,12 @@ module Dictionaries =
             true
 
     let Remove_x (table: Dictionary<'K, 'V>) (key: 'K) =
-        let h = hash key
+        let h = hashOf table key
         let b = bucket table h
         let mutable previous = -1
         let mutable i = table.Buckets.[b] - 1
 
-        while i >= 0 && not (table.Slots.[i].Hash = h && table.Slots.[i].Key = key) do
+        while i >= 0 && not (table.Slots.[i].Hash = h && same table table.Slots.[i].Key key) do
             previous <- i
             i <- table.Slots.[i].Next
 
@@ -287,6 +370,53 @@ module Dictionaries =
             table.Freed <- table.Freed + 1
 
         i >= 0
+
+    /// what the factory made is added unless the factory has added the key itself
+    let GetOrAdd_xf (table: Dictionary<'K, 'V>) (key: 'K) (make: 'K -> 'V) =
+        match find table key with
+        | -1 ->
+            let value = make key
+            TryAdd_xx table key value |> ignore
+            get_Item_x table key
+        | i -> table.Slots.[i].Value
+
+    let GetOrAdd_xx (table: Dictionary<'K, 'V>) (key: 'K) (value: 'V) =
+        TryAdd_xx table key value |> ignore
+        get_Item_x table key
+
+    let private addOrUpdate (table: Dictionary<'K, 'V>) (key: 'K) (add: unit -> 'V) (update: 'K -> 'V -> 'V) =
+        let value =
+            match find table key with
+            | -1 -> add ()
+            | i -> update key table.Slots.[i].Value
+
+        set_Item_xx table key value
+        value
+
+    let AddOrUpdate_xff (table: Dictionary<'K, 'V>) (key: 'K) (add: 'K -> 'V) (update: 'K -> 'V -> 'V) =
+        addOrUpdate table key (fun () -> add key) update
+
+    let AddOrUpdate_xxf (table: Dictionary<'K, 'V>) (key: 'K) (value: 'V) (update: 'K -> 'V -> 'V) =
+        addOrUpdate table key (fun () -> value) update
+
+    let TryRemove_xx (table: Dictionary<'K, 'V>) (key: 'K) (removed: 'V ref) =
+        match find table key with
+        | -1 ->
+            removed.Value <- Unchecked.defaultof<'V>
+            false
+        | i ->
+            removed.Value <- table.Slots.[i].Value
+            Remove_x table key |> ignore
+            true
+
+    let TryUpdate_xxx (table: Dictionary<'K, 'V>) (key: 'K) (value: 'V) (comparison: 'V) =
+        match find table key with
+        | i when i >= 0 && Unchecked.equals table.Slots.[i].Value comparison ->
+            set_Item_xx table key value
+            true
+        | _ -> false
+
+    let get_IsEmpty_ (table: Dictionary<'K, 'V>) = table.Filled = table.Freed
 
     let Clear_ (table: Dictionary<'K, 'V>) =
         table.Buckets <- Array.zeroCreate table.Buckets.Length
@@ -308,8 +438,31 @@ module Dictionaries =
     let get_Keys_ (table: Dictionary<'K, 'V>) = Sequences.ofList (collect table (fun e -> e.Key))
     let get_Values_ (table: Dictionary<'K, 'V>) = Sequences.ofList (collect table (fun e -> e.Value))
 
+    /// `Dictionary(source)`: a copy, with the default comparer
+    let New_x (source: Dictionary<'K, 'V>) : Dictionary<'K, 'V> =
+        let table = New_i (get_Count_ source)
+
+        for entry in items source do
+            TryAdd_xx table entry.Key entry.Value |> ignore
+
+        table
+
+/// .NET's `ConditionalWeakTable`: values by the identity of their keys.  Nothing here is weak: an entry lives as long as
+/// the table does
+module ConditionalWeakTables =
+    let New_ () : ConditionalWeakTable<'K, 'V> = { Entries = Dictionaries.New_e HashIdentity.Reference }
+    let TryGetValue_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (value: 'V ref) = Dictionaries.TryGetValue_xx table.Entries key value
+    let Add_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (value: 'V) = Dictionaries.Add_xx table.Entries key value
+    let TryAdd_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (value: 'V) = Dictionaries.TryAdd_xx table.Entries key value
+    let AddOrUpdate_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (value: 'V) = Dictionaries.set_Item_xx table.Entries key value
+    let Remove_x (table: ConditionalWeakTable<'K, 'V>) (key: 'K) = Dictionaries.Remove_x table.Entries key
+    let GetValue_xx (table: ConditionalWeakTable<'K, 'V>) (key: 'K) (make: 'K -> 'V) = Dictionaries.GetOrAdd_xf table.Entries key make
+    let Clear_ (table: ConditionalWeakTable<'K, 'V>) = Dictionaries.Clear_ table.Entries
+    let items (table: ConditionalWeakTable<'K, 'V>) = Dictionaries.items table.Entries
+
 module HashSets =
     let New_ () : HashSet<'T> = { Table = Dictionaries.New_ () }
+    let New_e (comparer: System.Collections.Generic.IEqualityComparer<'T>) : HashSet<'T> = { Table = Dictionaries.New_e comparer }
 
     let Add_x (set: HashSet<'T>) (item: 'T) = Dictionaries.TryAdd_xx set.Table item ()
     let Contains_x (set: HashSet<'T>) (item: 'T) = Dictionaries.ContainsKey_x set.Table item
@@ -322,10 +475,45 @@ module HashSets =
         for item in Sequences.toArray others do
             Add_x set item |> ignore
 
-    let New_q (items: Sequence<'T>) : HashSet<'T> =
-        let set: HashSet<'T> = New_ ()
+    let private filled (set: HashSet<'T>) (items: Sequence<'T>) =
         UnionWith_q set items
         set
+
+    let New_q (items: Sequence<'T>) : HashSet<'T> = filled (New_ ()) items
+
+    let New_qe (items: Sequence<'T>) (comparer: System.Collections.Generic.IEqualityComparer<'T>) : HashSet<'T> =
+        filled (New_e comparer) items
+
+    // the set operations; `others` may name an element twice, and may be the set itself
+    let ExceptWith_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        for item in Sequences.toArray others do
+            Remove_x set item |> ignore
+
+    let private like (set: HashSet<'T>) (others: Sequence<'T>) : HashSet<'T> =
+        match set.Table.Comparer with
+        | Some comparer -> New_qe others comparer
+        | None -> New_q others
+
+    let private within (set: HashSet<'T>) (other: HashSet<'T>) = ListModule.forall (Contains_x other) (items set)
+
+    let IsSubsetOf_q (set: HashSet<'T>) (others: Sequence<'T>) = within set (like set others)
+
+    let IsSupersetOf_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        ArrayModule.forall (Contains_x set) (Sequences.toArray others)
+
+    let Overlaps_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        ArrayModule.exists (Contains_x set) (Sequences.toArray others)
+
+    let SetEquals_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        let other = like set others
+        get_Count_ set = get_Count_ other && within set other
+
+    let IntersectWith_q (set: HashSet<'T>) (others: Sequence<'T>) =
+        let other = like set others
+
+        for item in items set do
+            if not (Contains_x other item) then
+                Remove_x set item |> ignore
 
 module Queues =
     let New_ () : Queue<'T> = { Ring = Array.zeroCreate 4; Head = 0; Size = 0 }
@@ -404,6 +592,7 @@ module StringBuilders =
 
     let Append_x (builder: StringBuilder) (value: 'a) = Append_s builder (string value)
     let New_s (text: string) : StringBuilder = Append_s (New_ ()) text
+    let New_si (text: string) (capacity: int) : StringBuilder = Append_s (New_i capacity) text
     let AppendLine_ (builder: StringBuilder) = Append_c builder '\n'
     let AppendLine_s (builder: StringBuilder) (text: string) = AppendLine_ (Append_s builder text)
     let get_Length_ (builder: StringBuilder) = builder.Buffer.Count
@@ -424,6 +613,8 @@ module Deferreds =
         | None ->
             let value = deferred.Make()
             deferred.Done <- Some value
+            // as .NET does: what the factory captured is not needed again, and it may be what holds this
+            deferred.Make <- Unchecked.defaultof<_>
             value
 
     let get_IsValueCreated_ (deferred: Deferred<'T>) = OptionModule.isSome deferred.Done
@@ -446,3 +637,14 @@ module ExtraTopLevelOperators =
             Dictionaries.set_Item_xx table key value
 
         table
+
+    let readOnlyDict (entries: Sequence<'K * 'V>) : Dictionary<'K, 'V> = dict entries
+
+module LanguagePrimitives =
+    let PhysicalEquality (a: 'T) (b: 'T) = System.Object.ReferenceEquals(box a, box b)
+    let PhysicalHash (value: 'T) = Wasm.identityHash value
+
+    let FastGenericComparer<'T when 'T: comparison> : System.Collections.Generic.IComparer<'T> = ComparisonIdentity.Structural<'T>
+
+    let FastGenericEqualityComparer<'T when 'T: equality> : System.Collections.Generic.IEqualityComparer<'T> =
+        HashIdentity.Structural<'T>
