@@ -1250,8 +1250,34 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 | ValueNone -> this.Apply(env, this.CalleeOf(env, fn, typeArguments), arguments)
             | _ ->
                 match machine.TryGetValue(identity g v) with
+                | true, "collected" -> this.Collected(env, (instTypes env.Types typeArguments).Head, arguments, m)
                 | true, instruction -> this.Intrinsic(env, "Wasm", instruction, vref, typeArguments, arguments, m)
                 | _ -> this.External(env, vref, typeArguments, arguments, m)
+
+    /// `Wasm.collected finish`: the curried function its type says, built as the source would write it
+    member private this.Collected(env: Env, ty: TType, arguments: Expr list, m: range) : WExpr =
+        match arguments with
+        | finish :: rest ->
+            let finishTy = this.TypeOf(env, finish)
+            let held, heldExpr = mkCompGenLocal m "finish" finishTy
+
+            let rec collect (ty: TType) (taken: Expr list) : Expr =
+                if isFunTy g ty then
+                    let domain, range = destFunTy g ty
+                    let v, value = mkCompGenLocal m "argument" domain
+                    let boxed' = mkCoerceExpr (value, g.obj_ty_ambivalent, m, domain)
+                    mkLambda m v (collect range (boxed' :: taken), range)
+                else
+                    mkApps g ((heldExpr, finishTy), [], [ mkArray (g.obj_ty_ambivalent, List.rev taken, m) ], m)
+
+            let built = mkCompGenLet m held finish (collect ty [])
+
+            let applied =
+                if rest.IsEmpty then built
+                else mkApps g ((built, ty), [], rest, m)
+
+            this.Expr(env, applied)
+        | [] -> unsupported m "`collected` without the function it feeds"
 
     member private this.External
         (env: Env, vref: ValRef, typeArguments: TType list, arguments: Expr list, m: range)

@@ -28,6 +28,46 @@ let concatAll (parts: string[]) : string =
 
 let concat (first: string) (second: string) : string = concatAll [| first; second |]
 
+/// The holes `{0}` of a text filled in one pass, `{{` and `}}` the braces themselves: composite formatting without
+/// alignment and format, for a text that is only known when the program runs
+let composite (template: string) (values: obj[]) : string =
+    let parts = Array.zeroCreate<string> (template.Length + 1)
+    let mutable count = 0
+    let mutable plain = 0
+    let mutable i = 0
+
+    while i < template.Length do
+        let c = template.[i]
+
+        if c <> '{' && c <> '}' then
+            i <- i + 1
+        else
+            parts.[count] <- substring template plain (i - plain)
+            count <- count + 1
+
+            if i + 1 < template.Length && template.[i + 1] = c then
+                // of a doubled brace the second starts the next plain run
+                plain <- i + 1
+                i <- i + 2
+            else
+                let mutable index = 0
+                let mutable j = i + 1
+
+                while j < template.Length && template.[j] >= '0' && template.[j] <= '9' do
+                    index <- index * 10 + (int template.[j] - int '0')
+                    j <- j + 1
+
+                if c = '}' || j = i + 1 || j >= template.Length || template.[j] <> '}' || index >= values.Length then
+                    failwith "Input string was not in a correct format."
+
+                parts.[count] <- string values.[index]
+                count <- count + 1
+                i <- j + 1
+                plain <- i
+
+    parts.[count] <- substring template plain (template.Length - plain)
+    concatAll parts
+
 let repeat (c: char) (count: int) : string =
     let chars = Array.zeroCreate<char> count
 

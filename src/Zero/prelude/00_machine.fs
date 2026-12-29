@@ -20,6 +20,10 @@ let fdClose (fd: int) : int = instruction ()
 
 /// a number for the identity of a value: what `obj.ReferenceEquals` can find equal has the same
 let identityHash (value: 'T) : int = instruction ()
+
+/// a curried function of the type `'T` that hands all its arguments to `finish`: what reflection does for a format
+/// whose text is only known when the program runs
+let collected (finish: obj[] -> string) : 'T = instruction ()
 let fdReaddir (fd: int) (buffer: int) (length: int) (cookie: int64) (used: int) : int = instruction ()
 let fdPrestatGet (fd: int) (result: int) : int = instruction ()
 let fdPrestatDirName (fd: int) (name: int) (length: int) : int = instruction ()
