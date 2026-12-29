@@ -11,6 +11,9 @@ type AsyncBuilderOf = { Name: string }
 /// there is one thread, so there is nothing to cancel from yet
 type CancellationOf = { Source: int }
 
+/// `AsyncLocal<'T>`: a value of the flow of control, kept in the context that goes with it
+type AsyncLocalOf<'T> = { Key: int }
+
 /// there is no `CancellationTokenSource`, so no token is ever cancelled
 module Cancellations =
     let get_None_ () : CancellationOf = { Source = 0 }
@@ -21,12 +24,44 @@ module Cancellations =
 module AsyncRuntime =
     type Timer = { Due: int64; Wake: unit -> unit }
 
+    /// what the `AsyncLocal`s hold here.  A computation keeps its own across a wait, and what one that is started
+    /// writes is its own
+    let mutable private context: (int * obj) list = []
+
+    let mutable private keys = 0
+
+    let newKey () =
+        keys <- keys + 1
+        keys
+
+    let read (key: int) : 'T =
+        match context |> List.tryFind (fun (other, _) -> other = key) with
+        | Some(_, value) -> unbox value
+        | None -> Unchecked.defaultof<'T>
+
+    let write (key: int) (value: 'T) =
+        context <- (key, box value) :: List.filter (fun (other, _) -> other <> key) context
+
+    /// runs what may write the context without the caller seeing it
+    let isolated (run: unit -> unit) =
+        let mine = context
+
+        try
+            run ()
+        finally
+            context <- mine
+
     /// milliseconds slept since the program began, and who waits for which of them, earliest first
     let mutable private clock = 0L
     let mutable private timers: Timer list = []
 
     let after (milliseconds: int) (wake: unit -> unit) =
-        let timer = { Due = clock + int64 (max 0 milliseconds); Wake = wake }
+        let mine = context
+        let resume () =
+            context <- mine
+            wake ()
+
+        let timer = { Due = clock + int64 (max 0 milliseconds); Wake = resume }
 
         let rec insert (waiting: Timer list) =
             match waiting with
@@ -46,7 +81,7 @@ module AsyncRuntime =
                 Runtime.sleep (next.Due - clock)
                 clock <- next.Due
 
-            next.Wake()
+            isolated next.Wake
             true
 
     /// makes the next computation inside the handler and runs it outside, so that a loop does not grow the stack
@@ -79,6 +114,11 @@ module AsyncRuntime =
                         (fun value -> after (fun () -> ok value) fail)
                         (fun error -> after (fun () -> fail error) fail)
         }
+
+module AsyncLocals =
+    let New_ () : AsyncLocalOf<'T> = { Key = AsyncRuntime.newKey () }
+    let get_Value_ (local: AsyncLocalOf<'T>) : 'T = AsyncRuntime.read local.Key
+    let set_Value_x (local: AsyncLocalOf<'T>) (value: 'T) = AsyncRuntime.write local.Key value
 
 module FSharpAsyncBuilder =
     let Return (_: AsyncBuilderOf) (value: 'T) = AsyncRuntime.succeed value
@@ -123,7 +163,8 @@ module FSharpAsync =
 
     let RunSynchronously (computation: AsyncOf<'T>, _: int option, _: CancellationOf option) : 'T =
         let mutable outcome: Result<'T, exn> option = None
-        computation.Run (fun value -> outcome <- Some(Ok value)) (fun error -> outcome <- Some(Error error))
+        AsyncRuntime.isolated (fun () ->
+            computation.Run (fun value -> outcome <- Some(Ok value)) (fun error -> outcome <- Some(Error error)))
 
         while outcome.IsNone && AsyncRuntime.step () do
             ()
@@ -136,7 +177,8 @@ module FSharpAsync =
     let StartImmediate (computation: AsyncOf<unit>, _: CancellationOf option) =
         computation.Run ignore (fun error -> raise error)
 
-    let Start (computation: AsyncOf<unit>, token: CancellationOf option) = StartImmediate(computation, token)
+    let Start (computation: AsyncOf<unit>, token: CancellationOf option) =
+        AsyncRuntime.isolated (fun () -> StartImmediate(computation, token))
 
     /// every computation is started in order; the first failure ends the whole
     let Parallel (computations: Sequence<AsyncOf<'T>>) : AsyncOf<'T[]> =
@@ -152,16 +194,18 @@ module FSharpAsync =
                         if remaining = 0 && not failed then
                             ok results
 
+                    // what follows the whole runs in the context of the child that ended last, as under .NET
                     for i in 0 .. all.Length - 1 do
-                        all.[i].Run
-                            (fun value ->
-                                results.[i] <- value
-                                remaining <- remaining - 1
-                                finish ())
-                            (fun error ->
-                                if not failed then
-                                    failed <- true
-                                    fail error)
+                        AsyncRuntime.isolated (fun () ->
+                            all.[i].Run
+                                (fun value ->
+                                    results.[i] <- value
+                                    remaining <- remaining - 1
+                                    finish ())
+                                (fun error ->
+                                    if not failed then
+                                        failed <- true
+                                        fail error))
 
                     if all.Length = 0 then
                         finish ()

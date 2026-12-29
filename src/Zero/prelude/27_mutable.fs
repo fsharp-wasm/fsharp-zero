@@ -620,6 +620,15 @@ module Deferreds =
     let get_IsValueCreated_ (deferred: Deferred<'T>) = OptionModule.isSome deferred.Done
     let Force (deferred: Deferred<'T>) = get_Value_ deferred
 
+/// there is one thread, so a value per thread is a value made when first asked for
+module ThreadLocals =
+    let New_f (make: System.Func<'T>) : Deferred<'T> = Deferreds.Create(fun () -> make.Invoke())
+    let get_Value_ (local: Deferred<'T>) = Deferreds.get_Value_ local
+
+    let set_Value_x (local: Deferred<'T>) (value: 'T) =
+        local.Done <- Some value
+        local.Make <- Unchecked.defaultof<_>
+
 module Lazy =
     let Create (make: unit -> 'T) = Deferreds.Create make
     let Force (deferred: Deferred<'T>) = Deferreds.get_Value_ deferred

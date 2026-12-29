@@ -425,6 +425,8 @@ let private libraryTypes =
         "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
         "System.Text.StringBuilder", "StringBuilder", "StringBuilders"
         "System.Lazy`1", "Deferred`1", "Deferreds"
+        "System.Threading.ThreadLocal`1", "Deferred`1", "ThreadLocals"
+        "System.Threading.AsyncLocal`1", "AsyncLocalOf`1", "AsyncLocals"
         "Microsoft.FSharp.Control.FSharpEvent`1", "Event`1", "FSharpEvent"
         "System.Collections.Generic.IEnumerator`1", "Enumerator`1", "Enumerators"
         "System.Collections.Generic.List`1.Enumerator", "Enumerator`1", "Enumerators"
@@ -2361,7 +2363,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
     member private this.Mutable(ty: TType) : (string * TType list) option =
         this.DotNetClass ty
-        |> Option.filter (fun (methods, args) -> not args.IsEmpty && methods <> "Deferreds")
+        |> Option.filter (fun (methods, args) -> not args.IsEmpty && methods <> "Deferreds" && methods <> "ThreadLocals" && methods <> "AsyncLocals")
 
     /// what `for … in` walks, and what a sequence of a collection yields
     member private this.Entries(ty: TType) : (TType * (WExpr -> WExpr)) option =
@@ -3447,7 +3449,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                         | _ -> [ argument ])
 
                 let ty = (layout.DelegateTy(this.TypeOf(env, target))).Value
-                this.ApplyClosure(notTail env, this.Expr(notTail env, target), ty, parts)
+                this.InvokeDelegate(env, this.Expr(notTail env, target), ty, parts, m)
             | "op_PipeRight", value :: f :: rest when not vref.IsLocalRef -> this.Piped(env, value, f, rest, m)
             | "op_PipeLeft", f :: value :: rest when not vref.IsLocalRef ->
                 this.Application(env, f, [], value :: rest, m)
@@ -4634,7 +4636,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             let ty = if isByrefTy g types.Head then destByrefTy g types.Head else types.Head
             ops.Order(m, ty, value, other)
         | _, "Invoke", _ when (layout.DelegateTy types.Head).IsSome ->
-            this.ApplyClosure(notTail env, values.Head, (layout.DelegateTy types.Head).Value, arguments.Tail)
+            this.InvokeDelegate(env, values.Head, (layout.DelegateTy types.Head).Value, arguments.Tail, m)
         | "System.Object", "Equals", [ a; b ] -> ops.Equal(m, types.Head, a, b)
         | "System.Object", "ReferenceEquals", [ _; _ ] ->
             // the values themselves, not what their coercion to `obj` would wrap them in
