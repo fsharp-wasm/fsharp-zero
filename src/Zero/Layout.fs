@@ -282,11 +282,14 @@ type Layout(g: TcGlobals, redirect: TyconRef -> TyconRef voption) =
     /// the F# function type of a delegate of .NET
     member _.DelegateTy(ty: TType) : TType option =
         match stripTyEqns g ty with
-        | TType_app(tcref, args, _) when not args.IsEmpty ->
+        | TType_app(tcref, args, _) ->
             let curried domains range =
                 Some(List.foldBack (mkFunTy g) (if List.isEmpty domains then [ g.unit_ty ] else domains) range)
 
             match fullName tcref with
+            // the only one of them without type arguments
+            | "System.Action" -> curried [] g.unit_ty
+            | _ when args.IsEmpty -> None
             | "System.Comparison`1" -> curried [ args.Head; args.Head ] g.int32_ty
             | "System.Predicate`1" -> curried args g.bool_ty
             | "System.Converter`2" -> curried [ args.Head ] args.Tail.Head
