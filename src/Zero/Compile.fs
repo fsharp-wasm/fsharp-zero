@@ -1254,6 +1254,35 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 | true, instruction -> this.Intrinsic(env, "Wasm", instruction, vref, typeArguments, arguments, m)
                 | _ -> this.External(env, vref, typeArguments, arguments, m)
 
+    /// a delegate is a function here; one without parameters (`Func<'T>`, `Action`) takes `()`
+    member private this.InvokeDelegate(env: Env, target: WExpr, ty: TType, arguments: Expr list, m: range) : WExpr =
+        let arguments = if arguments.IsEmpty then [ mkUnit g m ] else arguments
+        this.ApplyClosure(notTail env, target, ty, arguments)
+
+    /// .NET's default of a type: null and zero, but for a struct the struct of its fields' defaults (`ValueNone`, the
+    /// first case of a union).  A struct that can be written stays null: one value would serve every element of an array
+    member private this.ZeroOf(ty: TType) : WExpr =
+        let made index fields =
+            WExpr.StructNew(index, fields, WType.Ref(index, true))
+
+        match layout.Shape ty with
+        | Shape.Union(tcref, args) when isStructTy g ty ->
+            let union = layout.Union(tcref, args)
+            let index, _ = union.Cases[0]
+            let reference = WType.Ref(union.Base, true)
+
+            match layout.CaseTypes(tcref, args, tcref.UnionCasesAsList.Head) with
+            | [] -> ir.Case(index, 0, reference)
+            | fields -> WExpr.StructNew(index, i32 0 :: List.map this.ZeroOf fields, reference)
+        | Shape.Record(tcref, args) when
+            isStructTy g ty
+            && tcref.TrueInstanceFieldsAsList |> List.forall (fun f -> not f.IsMutable)
+            ->
+            made (layout.RecordType(tcref, args)) (List.map this.ZeroOf (layout.FieldTypes(tcref, args)))
+        | Shape.Tuple elements when isStructTupleTy g ty ->
+            made (layout.TupleType(List.map layout.WType elements)) (List.map this.ZeroOf elements)
+        | _ -> defaultOf (layout.WType ty)
+
     /// `Wasm.collected finish`: the curried function its type says, built as the source would write it
     member private this.Collected(env: Env, ty: TType, arguments: Expr list, m: range) : WExpr =
         match arguments with
@@ -1971,7 +2000,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
                 let fields =
                     header (this.ClassNumber(tcref, args))
-                    @ [ for _, ty in layout.ClassFields(tcref, args) -> defaultOf (layout.WType ty) ]
+                    @ [ for _, ty in layout.ClassFields(tcref, args) -> this.ZeroOf ty ]
 
                 let object' = WExpr.LocalGet("self", reference)
 
@@ -2569,7 +2598,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "Wasm", "zero", _ ->
             match this.OwnMember(result, "get_Zero") with
             | Some(fn, typeArguments) -> (this.CalleeOf(this.EmptyEnv, fn, typeArguments)).Invoke false []
-            | None -> defaultOf (resultType ())
+            | None -> this.ZeroOf result
         | "Wasm", "setTail", [ cell; tail ] ->
             let union = layout.Union(g.list_tcr_canon, typeArguments)
             let index, _ = union.Cases[g.cons_ucref.Index]
@@ -2735,7 +2764,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             match env.Caught with
             | Some exn -> WExpr.Throw exn
             | None -> unsupported m "reraise outside a handler"
-        | _, "defaultof", _ -> defaultOf (resultType ())
+        | _, "defaultof", _ -> this.ZeroOf result
         | _, "infinity", _ -> WExpr.Const(WConst.F64 System.Double.PositiveInfinity)
         | _, "nan", _ -> WExpr.Const(WConst.F64 System.Double.NaN)
         | _, "infinityf", _ -> WExpr.Const(WConst.F32 System.Single.PositiveInfinity)
@@ -2747,7 +2776,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "ArrayModule", "zeroCreate", [ count ] ->
             let element = destArrayTy g result
             let ty = layout.ArrayType element
-            WExpr.ArrayNew(ty, count, defaultOf (layout.WType element), WType.Ref(ty, true))
+            WExpr.ArrayNew(ty, count, this.ZeroOf element, WType.Ref(ty, true))
         | "ArrayModule", "length", [ array ] -> WExpr.ArrayLen array
         | "ArrayModule", "get", [ array; index ] -> WExpr.ArrayGet(array, this.Position(index, m), resultType ())
         | "ArrayModule", "set", [ array; index; value ] -> effect (WExpr.ArraySet(array, this.Position(index, m), value))
@@ -3669,7 +3698,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | Const.Char c -> i32 (int c)
         | Const.String s -> ir.Literal s
         | Const.Unit -> unitValue
-        | Const.Zero -> defaultOf (layout.WType ty)
+        | Const.Zero -> this.ZeroOf ty
         | Const.Decimal _ -> unsupported m "decimal"
 
     /// The decision tree of a match.  A target reached from several places is compiled once, behind a join point.
