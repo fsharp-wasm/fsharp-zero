@@ -4651,8 +4651,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     slot, arguments
 
             objects.Dispatch(slot, instance, arguments, false)
-        | "System.Collections.Generic.IEnumerable`1", "GetEnumerator", [ source ] when this.IsSequence types.Head ->
-            this.Library("Sequences", "getEnumerator", [ argsOfAppTy g (stripTyEqns g types.Head) |> List.last ], [ source ])
+        // also on what a flexible parameter `#seq<'T>` turned out to be: the instance has the list or the array itself
+        | "System.Collections.Generic.IEnumerable`1", "GetEnumerator", [ source ] when (this.ElementOf types.Head).IsSome ->
+            let element = (this.ElementOf types.Head).Value
+            this.Library("Sequences", "getEnumerator", [ element ], [ this.Adapt(source, types.Head, mkSeqTy g element) ])
         // one thread: there is nothing to lock out or to order, and nothing is finalised
         | "System.Threading.Monitor", ("Enter" | "Exit"), [ gate ]
         | "System.GC", "SuppressFinalize", [ gate ] -> effect gate
