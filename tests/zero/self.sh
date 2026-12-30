@@ -22,6 +22,7 @@ for text in FSComp Facilities/UtilsStrings; do
         -p:Task="$built/bin/FSharp.Build/Release/net10.0/FSharp.Build.dll" \
         -p:Text="$root/src/Compiler/$text.txt" -p:Out="$out/" >"$out/generate.log" 2>&1 || { cat "$out/generate.log"; exit 1; }
 done
+"$dotnet" fsi "$root/tests/zero/resources/resx.fsx" "$root/src/Compiler/FSStrings.resx" "$out/FSStrings.fs"
 
 sources_of() {
     "$dotnet" msbuild "$1" -getItem:Compile -p:Configuration=Release -p:TargetFramework=net10.0 | jq -r '.Items.Compile[].FullPath'
@@ -29,7 +30,7 @@ sources_of() {
 
 {
     echo "$built/obj/FSharp.Build/Release/net10.0/buildproperties.fs"
-    printf '%s\n' "$out"/{FSComp,UtilsStrings}.{fsi,fs}
+    printf '%s\n' "$out"/{FSComp,UtilsStrings}.{fsi,fs} "$out/FSStrings.fs"
     # the interactive shell, with the emitter only it uses, and the test host are not part of fsz; nor are type providers
     sources_of "$root/src/Compiler/FSharp.Compiler.Service.fsproj" | grep -vE '/(Interactive|Legacy)/|/(FSComp|UtilsStrings|ilreflect)\.'
     sources_of "$root/src/Zero/fsz.fsproj"

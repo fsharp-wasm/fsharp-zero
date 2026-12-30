@@ -856,10 +856,12 @@ let rec private unrefine (pat: SynPat) : SynPat * SynExpr list =
         let pats, conditions = List.unzip (List.map unrefine pats)
         SynPat.Tuple(isStruct, pats, commas, m), List.concat conditions
     | SynPat.Attrib(p, attributes, m) ->
-        let condition, others = takeRefinement attributes
         let p, conditions = unrefine p
-        let p = if others.IsEmpty then p else SynPat.Attrib(p, others, m)
-        p, conditions @ Option.toList condition
+
+        match takeRefinement attributes with
+        | Some condition, others -> (if others.IsEmpty then p else SynPat.Attrib(p, others, m)), conditions @ [ condition ]
+        // what is no refinement stays as it was parsed, an empty list too (the parameters of `extern`)
+        | None, _ -> SynPat.Attrib(p, attributes, m), conditions
     | SynPat.Typed(p, ty, m) ->
         let p, conditions = unrefine p
         SynPat.Typed(p, ty, m), conditions

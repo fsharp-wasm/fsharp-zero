@@ -70,8 +70,19 @@ for m in messages do
 
     same $"GetTextOpt {m.Name}" (text resources) (text compiled)
 
+// the diagnostic texts of FSStrings.resx, against the module `resx.fsx` writes
+let private texts =
+    let written = compiled.Assembly.GetType("FSharp.Compiler.FSStrings", true).GetMethod("GetString", anything)
+    let manager = Resources.ResourceManager("FSStrings", resources.Assembly)
+
+    [|
+        for entry in manager.GetResourceSet(CultureInfo.InvariantCulture, true, true) |> Seq.cast<Collections.DictionaryEntry> ->
+            let name = string entry.Key
+            same $"FSStrings {name}" entry.Value (written.Invoke(null, [| box name |]))
+    |]
+
 for difference in Seq.truncate 10 differences do
     printfn "%s" difference
 
-printfn "%d messages, %d differences" messages.Length differences.Count
-exit (if differences.Count = 0 && messages.Length > 1000 then 0 else 1)
+printfn "%d messages and %d diagnostic texts, %d differences" messages.Length texts.Length differences.Count
+exit (if differences.Count = 0 && messages.Length > 1000 && texts.Length > 300 then 0 else 1)

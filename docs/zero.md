@@ -58,27 +58,27 @@ dotnet src/Zero/bin/Release/net10.0/fsz.dll build App.fs -o app.wasm   # also: c
 `fsz build` takes source files in compilation order, not project files. `fsz check` lists everything in them that fsz cannot compile yet, most frequent first. The module is a WASI preview 1 program.
 
 **Compiles:** functions, closures, recursion and tail calls; generics by monomorphisation; records, unions, tuples, anonymous records, enums; classes, inheritance, interfaces, object expressions, `obj` and type tests;
-exceptions, `use`; `List`, `Array`, `Seq`, `Map` and `Set` (those of `fsharp-wasm-core`), `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, delegates; sequence expressions; `printf` and interpolated strings, with formats as values (one's own `trace "%d"` over `ksprintf`, `kfprintf` or `kprintf`);
+exceptions, `use`; `List`, `Array`, `Seq`, `Map` and `Set` (those of `fsharp-wasm-core`), `Option`, `ValueOption`, `Result`; the mutable collections of .NET, `StringBuilder`, `Lazy`, `AsyncLocal`, `ThreadLocal`, delegates; flexible sequence parameters (`#seq<'T>`); sequence expressions; `printf` and interpolated strings, with formats as values (one's own `trace "%d"` over `ksprintf`, `kfprintf` or `kprintf`);
 events (`Event<'T>`, `Publish`, `Add`, `Subscribe` and the functions of `Event` and `Observable`), read-only spans over strings, `Array.Parallel` (one element after the other); number parsing (with `NumberStyles` for white space, sign, point, exponent and group separators), `System.Math` and `MathF`; `static let` (also in generic types), `byref` (also into a field, an array element or a module value), recursive values, `new` written out in a class, comparison of structs and of classes that implement `IComparable`, `%a`, comparers, object identity (`GetHashCode` of a class, `HashIdentity.Reference`, `PhysicalHash`: a number each object is given when first asked), enumerators by hand, the program's own sequence types, `OptimizedClosures`, the null patterns; `open Checked`; immutable structs with members, among them those with a constructor; `async`; several files with their signature files.
 Of the platform: `System.IO.Path`, `System.Text.Encoding` (UTF-8 and UTF-16), environment variables, the arguments of `main`, `ConcurrentDictionary`, `ConditionalWeakTable`, `ArrayPool`, `Convert` between numbers, characters, booleans and texts (also in base 2, 8 and 16), `StringComparer.Ordinal` and `OrdinalIgnoreCase`, `Comparer.Create`, `CultureInfo.InvariantCulture` (the only culture), `CancellationToken.None`, `Interlocked` and `Volatile` (on a local, module value, field, static field, `ref` or array element), `File` and `Directory` over WASI with .NET's exceptions, `TextWriter` and `TextReader` (console, standard input, strings, files; not yet byte streams), and composite formats (`{0,-6:F2}`, a literal only).
 `fsz run [--dir <directory>]... <app.wasm> [argument]...` gives a program its working directory and what `--dir` names, nothing else; under Node the host script checks this, which is no boundary for untrusted code (Wasmtime is).
 A module started by hand needs `wasmtime -S inherit-env=y --dir <directory>::<directory>` for the same. Of the Lean features: `[<Guard>]`, `[<Comptime>]` and contracts, `requires` and `ensures` proven when the program is built ([lean.md](lean.md)).
 
-**Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; `AddHandler`, `RemoveHandler` and delegates of one's own as event types; a class that inherits an exception; two-dimensional arrays; the default value of a struct (`Point()`, elements of `Array.zeroCreate`), which is `null`; `decimal`, dates and times; reflection (`GetType`);
-a format that is put together at run time; culture-sensitive string comparison; the text of a flags enum; mutable structs' members; the indexer of a span, `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
+**Does not yet:** project files and referenced assemblies; `task`, threads and `CancellationTokenSource`; `AddHandler`, `RemoveHandler` and delegates of one's own as event types; a class that inherits an exception; two-dimensional arrays; the default value of a struct that can be written (`Point()`, elements of `Array.zeroCreate`), which is `null` (immutable struct unions, records and tuples get .NET's default); `decimal`, dates and times; reflection (`GetType`);
+a format that is put together at run time (but for the compiler's own messages, `Wasm.collected`); culture-sensitive string comparison; the text of a flags enum; mutable structs' members; the indexer of a span, `Span`, `Memory` and `System.Numerics`; byte streams, file times; .NET types beyond those in the base library.
 
 **Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; an exception keeps no inner exception (and `InnerException` does not compile); a rented array is a new one; `Dictionary` and hash codes are our own (order of enumeration after removals may differ); `Char`'s predicates answer as .NET's for all 65536 characters, and case mapping is the invariant one of the basic multilingual plane (no culture-specific casing); `ConditionalWeakTable` is not weak: an entry lives as long as the table; `%A` writes a function as `<fun>`, where .NET adds the name its compiler gave the closure; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
 
-Gates (2026-12-27, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
+Gates (2026-12-29, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 91 of 91 |
-| `ENGINES=native FSZ_RC_CHECK=1 tests/zero/wasm/run.sh tests/zero/wasm/cases/*` | the same as native programs, under valgrind; nothing left allocated, but for cycles | 71 of 73 (two need files) |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 95 of 95 |
+| `ENGINES=native FSZ_RC_CHECK=1 tests/zero/wasm/run.sh tests/zero/wasm/cases/*` | the same as native programs, under valgrind; nothing left allocated, but for cycles | 75 of 77 (two need files) |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
-| `tests/zero/resources.sh` | every resource text of the compiler is the same without resources and reflection (.NET) | 1812 of 1812 |
+| `tests/zero/resources.sh` | every resource text of the compiler is the same without resources and reflection (.NET) | 1812 messages and 356 diagnostic texts, 0 differences |
 
 `fsz check` on other libraries of ours (2026-12-23): `FSharp.Math`, the scene graph, widgets and charts have no gap. Open: `GlyphAura` (`Span`, `Memory`, `Matrix3x2`, `DateTime`), `FSharp.Wasm.Protocol` and `Ghost`
 (`System.IO`, `Encoding`, `ConcurrentQueue`, cancellation).
@@ -105,8 +105,9 @@ definitions .NET 10 sets (`NET7_0_OR_GREATER`). The rest are events, `%A` of a f
 it also found two faults that compiled and then failed at run time: a class with `new` written out gave invalid Wasm, and a generic class behind a generic interface called nothing. `fsz check --places` names every place.
 2026-12-27: 156 kinds at 202 places, after `Char` of the basic multilingual plane, object identity (`HashIdentity.Reference`, `LanguagePrimitives.PhysicalHash`), `ConditionalWeakTable`, `Convert`, the set operations of `HashSet`, `Set.intersectMany`,
 `StringComparer.Ordinal`, `Comparer.Create`, `Array.IndexOf` and smaller ones; on the way `String.Join` over elements that are no strings, which trapped, was fixed.
-The most frequent left: `typeof` (14) and the platform (`Regex` 6, `AssemblyName` 4). The diagnostic texts of `FSStrings.resx` are still read by reflection (`Utilities/sr.fs`) and need
-a form without it.
+2026-12-29: 152 kinds at 193 places, after the diagnostic texts (`FSStrings.resx` as a module of `tests/zero/resources/resx.fsx`, their formats by `Wasm.collected`), flexible sequence parameters, `AsyncLocal` and `ThreadLocal`; on the
+way three faults were fixed: the default of a struct was `null`, `Func<'T>.Invoke()` and `Action.Invoke()` returned the delegate itself, and `System.Action` had no type.
+The most frequent left: `typeof` (12, most of them to find .NET assemblies on disk: how a compiler without .NET finds its references is open) and the platform (`Regex` 6, `AssemblyName` 4).
 
 `fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`): the front end checks them. The back end named
 70 kinds of gaps on 2026-12-24 and names 62 on 2026-12-25.

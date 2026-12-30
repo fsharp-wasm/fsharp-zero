@@ -425,6 +425,8 @@ let private libraryTypes =
         "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
         "System.Text.StringBuilder", "StringBuilder", "StringBuilders"
         "System.Lazy`1", "Deferred`1", "Deferreds"
+        "System.Threading.ThreadLocal`1", "Deferred`1", "ThreadLocals"
+        "System.Threading.AsyncLocal`1", "AsyncLocalOf`1", "AsyncLocals"
         "Microsoft.FSharp.Control.FSharpEvent`1", "Event`1", "FSharpEvent"
         "System.Collections.Generic.IEnumerator`1", "Enumerator`1", "Enumerators"
         "System.Collections.Generic.List`1.Enumerator", "Enumerator`1", "Enumerators"
@@ -1250,8 +1252,63 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 | ValueNone -> this.Apply(env, this.CalleeOf(env, fn, typeArguments), arguments)
             | _ ->
                 match machine.TryGetValue(identity g v) with
+                | true, "collected" -> this.Collected(env, (instTypes env.Types typeArguments).Head, arguments, m)
                 | true, instruction -> this.Intrinsic(env, "Wasm", instruction, vref, typeArguments, arguments, m)
                 | _ -> this.External(env, vref, typeArguments, arguments, m)
+
+    /// a delegate is a function here; one without parameters (`Func<'T>`, `Action`) takes `()`
+    member private this.InvokeDelegate(env: Env, target: WExpr, ty: TType, arguments: Expr list, m: range) : WExpr =
+        let arguments = if arguments.IsEmpty then [ mkUnit g m ] else arguments
+        this.ApplyClosure(notTail env, target, ty, arguments)
+
+    /// .NET's default of a type: null and zero, but for a struct the struct of its fields' defaults (`ValueNone`, the
+    /// first case of a union).  A struct that can be written stays null: one value would serve every element of an array
+    member private this.ZeroOf(ty: TType) : WExpr =
+        let made index fields =
+            WExpr.StructNew(index, fields, WType.Ref(index, true))
+
+        match layout.Shape ty with
+        | Shape.Union(tcref, args) when isStructTy g ty ->
+            let union = layout.Union(tcref, args)
+            let index, _ = union.Cases[0]
+            let reference = WType.Ref(union.Base, true)
+
+            match layout.CaseTypes(tcref, args, tcref.UnionCasesAsList.Head) with
+            | [] -> ir.Case(index, 0, reference)
+            | fields -> WExpr.StructNew(index, i32 0 :: List.map this.ZeroOf fields, reference)
+        | Shape.Record(tcref, args) when
+            isStructTy g ty
+            && tcref.TrueInstanceFieldsAsList |> List.forall (fun f -> not f.IsMutable)
+            ->
+            made (layout.RecordType(tcref, args)) (List.map this.ZeroOf (layout.FieldTypes(tcref, args)))
+        | Shape.Tuple elements when isStructTupleTy g ty ->
+            made (layout.TupleType(List.map layout.WType elements)) (List.map this.ZeroOf elements)
+        | _ -> defaultOf (layout.WType ty)
+
+    /// `Wasm.collected finish`: the curried function its type says, built as the source would write it
+    member private this.Collected(env: Env, ty: TType, arguments: Expr list, m: range) : WExpr =
+        match arguments with
+        | finish :: rest ->
+            let finishTy = this.TypeOf(env, finish)
+            let held, heldExpr = mkCompGenLocal m "finish" finishTy
+
+            let rec collect (ty: TType) (taken: Expr list) : Expr =
+                if isFunTy g ty then
+                    let domain, range = destFunTy g ty
+                    let v, value = mkCompGenLocal m "argument" domain
+                    let boxed' = mkCoerceExpr (value, g.obj_ty_ambivalent, m, domain)
+                    mkLambda m v (collect range (boxed' :: taken), range)
+                else
+                    mkApps g ((heldExpr, finishTy), [], [ mkArray (g.obj_ty_ambivalent, List.rev taken, m) ], m)
+
+            let built = mkCompGenLet m held finish (collect ty [])
+
+            let applied =
+                if rest.IsEmpty then built
+                else mkApps g ((built, ty), [], rest, m)
+
+            this.Expr(env, applied)
+        | [] -> unsupported m "`collected` without the function it feeds"
 
     member private this.External
         (env: Env, vref: ValRef, typeArguments: TType list, arguments: Expr list, m: range)
@@ -1945,7 +2002,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
                 let fields =
                     header (this.ClassNumber(tcref, args))
-                    @ [ for _, ty in layout.ClassFields(tcref, args) -> defaultOf (layout.WType ty) ]
+                    @ [ for _, ty in layout.ClassFields(tcref, args) -> this.ZeroOf ty ]
 
                 let object' = WExpr.LocalGet("self", reference)
 
@@ -2306,7 +2363,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
 
     member private this.Mutable(ty: TType) : (string * TType list) option =
         this.DotNetClass ty
-        |> Option.filter (fun (methods, args) -> not args.IsEmpty && methods <> "Deferreds")
+        |> Option.filter (fun (methods, args) -> not args.IsEmpty && methods <> "Deferreds" && methods <> "ThreadLocals" && methods <> "AsyncLocals")
 
     /// what `for … in` walks, and what a sequence of a collection yields
     member private this.Entries(ty: TType) : (TType * (WExpr -> WExpr)) option =
@@ -2543,7 +2600,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "Wasm", "zero", _ ->
             match this.OwnMember(result, "get_Zero") with
             | Some(fn, typeArguments) -> (this.CalleeOf(this.EmptyEnv, fn, typeArguments)).Invoke false []
-            | None -> defaultOf (resultType ())
+            | None -> this.ZeroOf result
         | "Wasm", "setTail", [ cell; tail ] ->
             let union = layout.Union(g.list_tcr_canon, typeArguments)
             let index, _ = union.Cases[g.cons_ucref.Index]
@@ -2709,7 +2766,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             match env.Caught with
             | Some exn -> WExpr.Throw exn
             | None -> unsupported m "reraise outside a handler"
-        | _, "defaultof", _ -> defaultOf (resultType ())
+        | _, "defaultof", _ -> this.ZeroOf result
         | _, "infinity", _ -> WExpr.Const(WConst.F64 System.Double.PositiveInfinity)
         | _, "nan", _ -> WExpr.Const(WConst.F64 System.Double.NaN)
         | _, "infinityf", _ -> WExpr.Const(WConst.F32 System.Single.PositiveInfinity)
@@ -2721,7 +2778,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | "ArrayModule", "zeroCreate", [ count ] ->
             let element = destArrayTy g result
             let ty = layout.ArrayType element
-            WExpr.ArrayNew(ty, count, defaultOf (layout.WType element), WType.Ref(ty, true))
+            WExpr.ArrayNew(ty, count, this.ZeroOf element, WType.Ref(ty, true))
         | "ArrayModule", "length", [ array ] -> WExpr.ArrayLen array
         | "ArrayModule", "get", [ array; index ] -> WExpr.ArrayGet(array, this.Position(index, m), resultType ())
         | "ArrayModule", "set", [ array; index; value ] -> effect (WExpr.ArraySet(array, this.Position(index, m), value))
@@ -3392,7 +3449,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                         | _ -> [ argument ])
 
                 let ty = (layout.DelegateTy(this.TypeOf(env, target))).Value
-                this.ApplyClosure(notTail env, this.Expr(notTail env, target), ty, parts)
+                this.InvokeDelegate(env, this.Expr(notTail env, target), ty, parts, m)
             | "op_PipeRight", value :: f :: rest when not vref.IsLocalRef -> this.Piped(env, value, f, rest, m)
             | "op_PipeLeft", f :: value :: rest when not vref.IsLocalRef ->
                 this.Application(env, f, [], value :: rest, m)
@@ -3643,7 +3700,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
         | Const.Char c -> i32 (int c)
         | Const.String s -> ir.Literal s
         | Const.Unit -> unitValue
-        | Const.Zero -> defaultOf (layout.WType ty)
+        | Const.Zero -> this.ZeroOf ty
         | Const.Decimal _ -> unsupported m "decimal"
 
     /// The decision tree of a match.  A target reached from several places is compiled once, behind a join point.
@@ -4579,7 +4636,7 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
             let ty = if isByrefTy g types.Head then destByrefTy g types.Head else types.Head
             ops.Order(m, ty, value, other)
         | _, "Invoke", _ when (layout.DelegateTy types.Head).IsSome ->
-            this.ApplyClosure(notTail env, values.Head, (layout.DelegateTy types.Head).Value, arguments.Tail)
+            this.InvokeDelegate(env, values.Head, (layout.DelegateTy types.Head).Value, arguments.Tail, m)
         | "System.Object", "Equals", [ a; b ] -> ops.Equal(m, types.Head, a, b)
         | "System.Object", "ReferenceEquals", [ _; _ ] ->
             // the values themselves, not what their coercion to `obj` would wrap them in
@@ -4625,8 +4682,10 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                     slot, arguments
 
             objects.Dispatch(slot, instance, arguments, false)
-        | "System.Collections.Generic.IEnumerable`1", "GetEnumerator", [ source ] when this.IsSequence types.Head ->
-            this.Library("Sequences", "getEnumerator", [ argsOfAppTy g (stripTyEqns g types.Head) |> List.last ], [ source ])
+        // also on what a flexible parameter `#seq<'T>` turned out to be: the instance has the list or the array itself
+        | "System.Collections.Generic.IEnumerable`1", "GetEnumerator", [ source ] when (this.ElementOf types.Head).IsSome ->
+            let element = (this.ElementOf types.Head).Value
+            this.Library("Sequences", "getEnumerator", [ element ], [ this.Adapt(source, types.Head, mkSeqTy g element) ])
         // one thread: there is nothing to lock out or to order, and nothing is finalised
         | "System.Threading.Monitor", ("Enter" | "Exit"), [ gate ]
         | "System.GC", "SuppressFinalize", [ gate ] -> effect gate

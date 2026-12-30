@@ -9,6 +9,10 @@ open Microsoft.FSharp.Reflection
 open Internal.Utilities.Library
 
 module internal SR =
+#if FSZ
+    // without .NET there are no resources: FSStrings.resx written as a module (tests/zero/resources/resx.fsx)
+    let GetString (name: string) = FSStrings.GetString name
+#else
     let private resources =
         lazy System.Resources.ResourceManager("fsstrings", System.Reflection.Assembly.GetExecutingAssembly())
 
@@ -20,9 +24,21 @@ module internal SR =
             System.Diagnostics.Debug.Assert(false, sprintf "**RESOURCE ERROR**: Resource token %s does not exist!" name)
 #endif
         !!s
+#endif
 
 module internal DiagnosticMessage =
 
+    // newlines and tabs get converted to strings when read from a resource file
+    // this will preserve their original intention
+    let postProcessString (s: string) =
+        s.Replace("\\n", "\n").Replace("\\t", "\t")
+
+#if FSZ
+    // no reflection: the back end builds the function the type of the format says, which takes the arguments and
+    // puts them into the holes of the message
+    let createMessageString (messageString: string) (_: Printf.StringFormat<'T>) : 'T =
+        FSharp.Zero.Prelude.Wasm.collected (FSharp.Zero.Prelude.Runtime.composite messageString)
+#else
     open Microsoft.FSharp.Core.LanguagePrimitives.IntrinsicOperators
 
     let mkFunctionValue (tys: System.Type[]) (impl: objnull -> objnull) =
@@ -60,11 +76,6 @@ module internal DiagnosticMessage =
         | 's' -> buildFunctionForOneArgPat ty (fun rty n -> go (n :: args) rty (i + 1))
         | _ -> failwith "bad format specifier"
 
-    // newlines and tabs get converted to strings when read from a resource file
-    // this will preserve their original intention
-    let postProcessString (s: string) =
-        s.Replace("\\n", "\n").Replace("\\t", "\t")
-
     let createMessageString (messageString: string) (fmt: Printf.StringFormat<'T>) : 'T =
         let fmt = fmt.Value // here, we use the actual error string, as opposed to the one stored as fmt
         let len = fmt.Length
@@ -88,6 +99,7 @@ module internal DiagnosticMessage =
                 | _ -> capture args ty (i + 1)
 
         (unbox (capture [] typeof<'T> 0): 'T)
+#endif
 
     type ResourceString<'T>(fmtString: string, fmt: Printf.StringFormat<'T>) =
         member _.Format = createMessageString fmtString fmt
