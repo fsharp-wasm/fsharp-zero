@@ -69,12 +69,12 @@ a format that is put together at run time (but for the compiler's own messages, 
 
 **Differences from .NET:** one thread (`ProcessorCount` is 1); there is no current directory, `PWD` stands for it; an exception keeps no inner exception (and `InnerException` does not compile); a rented array is a new one; `Dictionary` and hash codes are our own (order of enumeration after removals may differ); `Char`'s predicates answer as .NET's for all 65536 characters, and case mapping is the invariant one of the basic multilingual plane (no culture-specific casing); `ConditionalWeakTable` is not weak: an entry lives as long as the table; `%A` writes a function as `<fun>`, where .NET adds the name its compiler gave the closure; `%A` puts each record field on its own line as .NET does, but does not wrap lists, arrays, unions or tuples at 80 columns.
 
-Gates (2026-12-29, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
+Gates (2026-12-31, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 95 of 95 |
-| `ENGINES=native FSZ_RC_CHECK=1 tests/zero/wasm/run.sh tests/zero/wasm/cases/*` | the same as native programs, under valgrind; nothing left allocated, but for cycles | 75 of 77 (two need files) |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 100 of 100 |
+| `ENGINES=native FSZ_RC_CHECK=1 tests/zero/wasm/run.sh tests/zero/wasm/cases/*` | the same as native programs, under valgrind; nothing left allocated, cycles included | 78 of 80 (two need files) |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
