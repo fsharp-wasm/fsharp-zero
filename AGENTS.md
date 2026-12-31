@@ -9,7 +9,7 @@ How we work is written down once, in the compiler repository: **https://github.c
 - Claims are measured and dated; answers to the maintainer are in German; code, comments and commits in English.
 - Nothing outward-facing (deploy, release, pull request, issue) without his go.
 - Order of the work (the maintainer, 2026-12-25): self-compilation first (`tests/zero/self.sh` counts what is missing), then the Lean features, which he would rather see sooner than later.
-- The memory manager of native programs is reference counting placed by the compiler, after the maintainer's notes (2026-12-26): [docs/memory.md](docs/memory.md). The language on top of F# (`.fsz`): [docs/language.md](docs/language.md).
+- The memory manager of native programs is reference counting placed by the compiler, after the maintainer's notes (2026-12-26): [docs/memory.md](docs/memory.md) says what is built, [docs/zero-gc.md](docs/zero-gc.md) where it goes (2026-12-31). The language on top of F# (`.fsz`): [docs/language.md](docs/language.md).
 
 This repository: **fsharp-zero**, an F#-compatible compiler without C# and without .NET, with WebAssembly GC and native ahead-of-time output, and Lean features. It started from the `develop` branch of
 [fsharp-wasm/fsharp](https://github.com/fsharp-wasm/fsharp), our fork of [dotnet/fsharp](https://github.com/dotnet/fsharp). Goal, measured state and plan: [docs/zero.md](docs/zero.md).

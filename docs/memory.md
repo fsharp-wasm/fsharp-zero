@@ -121,15 +121,9 @@ In the WebAssembly module a function that calls itself in tail position is a loo
   A record updated with `{ r with ... }` is not reused either. Records and tuples are objects.
 - Recursion that builds behind the call (`x + 1 :: inc rest`) is as deep as the list; in Node and Wasmtime, not natively, ten thousand elements exhaust the stack.
 
-## Next, in the order of what is expected to pay
+## Next
 
-1. ~~Borrowed parameters, inferred.~~ done 2026-12-26
-2. ~~Reuse.~~ done 2026-12-26 within a function, and in the library's main list functions; next: through inlining, so that reuse crosses a call.
-3. **Proofs instead of counts and checks**: ~~an index proven by a [contract](lean.md) needs no bounds check~~ done 2026-12-26 (`--trust-proofs`); open: where a value is known to be unshared, no counting.
-4. **Regions, inferred**: what does not outlive a call goes on the stack or into an arena that is freed at once.
-5. ~~Cycles, by type.~~ done 2026-12-31; next: the candidates of a module with many are narrowed by following what is written into the field, not only its type, and collections are cut into steps.
-6. **Threads**: counts stay plain until a value is shared between threads.
-7. **Layout of data**: arrays of records as columns where the program reads by field.
+The target design and the order of the steps: [zero-gc.md](zero-gc.md).
 
 ## Where the ideas are from
 
