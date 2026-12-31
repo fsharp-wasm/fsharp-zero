@@ -32,6 +32,7 @@ declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
 @rc.reuses = internal global i64 0
 
 define internal fastcc noalias ptr @heap_alloc(i64 %size) {
+  call void @fs_safepoint()
   %count = load i64, ptr @rc.allocations
   %more = add i64 %count, 1
   store i64 %more, ptr @rc.allocations
@@ -211,8 +212,16 @@ entry:
 free:
   %p = phi ptr [ %first, %entry ], [ %next, %pop ]
   call fastcc void @fs_children(ptr %p)
+  ; an object the collector has noted stays until it looks, its count zero
+  %word = load i32, ptr %p
+  %noted = and i32 %word, 1073741824
+  %unnoted = icmp eq i32 %noted, 0
+  br i1 %unnoted, label %give, label %next.dead
+give:
   %size = call fastcc i64 @fs_size(ptr %p)
   call fastcc void @heap_free(ptr %p, i64 %size)
+  br label %next.dead
+next.dead:
   %count = load i64, ptr @dead.count
   %none = icmp eq i64 %count, 0
   br i1 %none, label %done, label %pop
@@ -223,6 +232,394 @@ pop:
   %slot = getelementptr ptr, ptr %items, i64 %less
   %next = load ptr, ptr %slot
   br label %free
+done:
+  ret void
+}
+
+; ── cycles: trial deletion (Bacon and Rajan), for the types that can form one only ──────────────────────────────────
+; The word of the count carries, above the count (bits 0-27), the colour (28-29) and whether the object is noted (30).
+; black 0: in use; gray 1: its counts are being taken away on trial; white 2: garbage; purple 3: may be a root of it.
+; The reference reuse asks for a count of exactly 1, so a noted object is never built over.
+
+%vec = type { ptr, i64, i64 }
+@cyc.roots = internal global %vec zeroinitializer
+@cyc.work = internal global %vec zeroinitializer
+@cyc.black = internal global %vec zeroinitializer
+@cyc.white = internal global %vec zeroinitializer
+@cyc.threshold = internal global i64 10000
+
+define internal fastcc void @vec_push(ptr %v, ptr %p) {
+  %countAt = getelementptr %vec, ptr %v, i32 0, i32 1
+  %roomAt = getelementptr %vec, ptr %v, i32 0, i32 2
+  %count = load i64, ptr %countAt
+  %room = load i64, ptr %roomAt
+  %full = icmp eq i64 %count, %room
+  br i1 %full, label %grow, label %store
+grow:
+  %twice = shl i64 %room, 1
+  %wanted = add i64 %twice, 64
+  %bytes = shl i64 %wanted, 3
+  %old = load ptr, ptr %v
+  %new = call ptr @realloc(ptr %old, i64 %bytes)
+  %failed = icmp eq ptr %new, null
+  br i1 %failed, label %oom, label %grown
+oom:
+  call void @rt_trap(ptr @.oom)
+  unreachable
+grown:
+  store ptr %new, ptr %v
+  store i64 %wanted, ptr %roomAt
+  br label %store
+store:
+  %items = load ptr, ptr %v
+  %slot = getelementptr ptr, ptr %items, i64 %count
+  store ptr %p, ptr %slot
+  %more = add i64 %count, 1
+  store i64 %more, ptr %countAt
+  ret void
+}
+
+; the last one, or null
+define internal fastcc ptr @vec_pop(ptr %v) {
+  %countAt = getelementptr %vec, ptr %v, i32 0, i32 1
+  %count = load i64, ptr %countAt
+  %none = icmp eq i64 %count, 0
+  br i1 %none, label %empty, label %take
+empty:
+  ret ptr null
+take:
+  %less = sub i64 %count, 1
+  store i64 %less, ptr %countAt
+  %items = load ptr, ptr %v
+  %slot = getelementptr ptr, ptr %items, i64 %less
+  %p = load ptr, ptr %slot
+  ret ptr %p
+}
+
+; a count went down and did not reach zero: what is left may be held by a cycle only
+define internal fastcc void @cyc_suspect(ptr %p, i32 %word) {
+  %watched = call fastcc i1 @fs_watched(ptr %p)
+  br i1 %watched, label %mine, label %done
+mine:
+  ; purple and noted
+  %marked = or i32 %word, 1879048192
+  store i32 %marked, ptr %p
+  %noted = and i32 %word, 1073741824
+  %new = icmp eq i32 %noted, 0
+  br i1 %new, label %note, label %done
+note:
+  call fastcc void @vec_push(ptr @cyc.roots, ptr %p)
+  br label %done
+done:
+  ret void
+}
+
+define internal void @rc_drop_cyclic(ptr %p) {
+  %null = icmp eq ptr %p, null
+  br i1 %null, label %done, label %count
+count:
+  %rc = load i32, ptr %p
+  %less = sub i32 %rc, 1
+  store i32 %less, ptr %p
+  %left = and i32 %less, 268435455
+  %dead = icmp eq i32 %left, 0
+  br i1 %dead, label %release, label %suspect
+release:
+  call fastcc void @rc_release(ptr %p)
+  br label %done
+suspect:
+  call fastcc void @cyc_suspect(ptr %p, i32 %less)
+  br label %done
+done:
+  ret void
+}
+
+define internal fastcc void @rc_child_cyclic(ptr %p) {
+  %null = icmp eq ptr %p, null
+  br i1 %null, label %done, label %count
+count:
+  %rc = load i32, ptr %p
+  %less = sub i32 %rc, 1
+  store i32 %less, ptr %p
+  %left = and i32 %less, 268435455
+  %dead = icmp eq i32 %left, 0
+  br i1 %dead, label %push, label %suspect
+push:
+  call fastcc void @dead_push(ptr %p)
+  br label %done
+suspect:
+  call fastcc void @cyc_suspect(ptr %p, i32 %less)
+  br label %done
+done:
+  ret void
+}
+
+; one reference out of a candidate, seen by the phase of `mode`: 0 takes it away on trial, 1 looks at its target,
+; 2 gives it back, 3 gathers what is white, 4 lets go of what the trial never touched
+define internal fastcc void @cyc_edge(ptr %p, i32 %mode) {
+  %null = icmp eq ptr %p, null
+  br i1 %null, label %done, label %go
+go:
+  %watched = call fastcc i1 @fs_watched(ptr %p)
+  br i1 %watched, label %mine, label %other
+other:
+  %letting = icmp eq i32 %mode, 4
+  br i1 %letting, label %release, label %done
+release:
+  call fastcc void @rc_child(ptr %p)
+  br label %done
+mine:
+  %word = load i32, ptr %p
+  %colour = and i32 %word, 805306368
+  switch i32 %mode, label %done [ i32 0, label %trial
+                                  i32 1, label %look
+                                  i32 2, label %back
+                                  i32 3, label %gather ]
+trial:
+  %less = sub i32 %word, 1
+  %gray = icmp eq i32 %colour, 268435456
+  %cleared = and i32 %less, -805306369
+  %grayed = or i32 %cleared, 268435456
+  %after = select i1 %gray, i32 %less, i32 %grayed
+  store i32 %after, ptr %p
+  br i1 %gray, label %done, label %follow
+follow:
+  call fastcc void @vec_push(ptr @cyc.work, ptr %p)
+  br label %done
+look:
+  call fastcc void @vec_push(ptr @cyc.work, ptr %p)
+  br label %done
+back:
+  %more = add i32 %word, 1
+  %blackened = and i32 %more, -805306369
+  store i32 %blackened, ptr %p
+  %black = icmp eq i32 %colour, 0
+  br i1 %black, label %done, label %restore
+restore:
+  call fastcc void @vec_push(ptr @cyc.black, ptr %p)
+  br label %done
+gather:
+  ; white and not noted: a noted one is gathered when its turn as a root comes
+  %both = and i32 %word, 1879048192
+  %white = icmp eq i32 %both, 536870912
+  br i1 %white, label %taken, label %done
+taken:
+  %freed = and i32 %word, -805306369
+  store i32 %freed, ptr %p
+  call fastcc void @vec_push(ptr @cyc.work, ptr %p)
+  br label %done
+done:
+  ret void
+}
+
+define internal fastcc void @cyc_scan_black(ptr %first) {
+entry:
+  %word = load i32, ptr %first
+  %cleared = and i32 %word, -805306369
+  store i32 %cleared, ptr %first
+  br label %visit
+visit:
+  %p = phi ptr [ %first, %entry ], [ %next, %pop ]
+  call fastcc void @fs_visit(ptr %p, i32 2)
+  br label %pop
+pop:
+  %next = call fastcc ptr @vec_pop(ptr @cyc.black)
+  %none = icmp eq ptr %next, null
+  br i1 %none, label %done, label %visit
+done:
+  ret void
+}
+
+define internal fastcc void @cyc_collect() noinline {
+entry:
+  %countAt = getelementptr %vec, ptr @cyc.roots, i32 0, i32 1
+  %count = load i64, ptr %countAt
+  %items = load ptr, ptr @cyc.roots
+  br label %mark
+; take the counts of everything behind the roots away, keeping the roots that are still suspect
+mark:
+  %i = phi i64 [ 0, %entry ], [ %i.next, %mark.on ]
+  %kept = phi i64 [ 0, %entry ], [ %kept.next, %mark.on ]
+  %mark.more = icmp ult i64 %i, %count
+  br i1 %mark.more, label %mark.root, label %scan.start
+mark.root:
+  %at = getelementptr ptr, ptr %items, i64 %i
+  %s = load ptr, ptr %at
+  %word = load i32, ptr %s
+  %colour = and i32 %word, 805306368
+  %purple = icmp eq i32 %colour, 805306368
+  %held = and i32 %word, 268435455
+  %alive = icmp ne i32 %held, 0
+  %suspect = and i1 %purple, %alive
+  br i1 %suspect, label %mark.gray, label %mark.drop
+mark.gray:
+  %cleared = and i32 %word, -805306369
+  %grayed = or i32 %cleared, 268435456
+  store i32 %grayed, ptr %s
+  %keepAt = getelementptr ptr, ptr %items, i64 %kept
+  store ptr %s, ptr %keepAt
+  call fastcc void @fs_visit(ptr %s, i32 0)
+  br label %mark.drain
+mark.drain:
+  %x = call fastcc ptr @vec_pop(ptr @cyc.work)
+  %drained = icmp eq ptr %x, null
+  br i1 %drained, label %mark.kept, label %mark.visit
+mark.visit:
+  call fastcc void @fs_visit(ptr %x, i32 0)
+  br label %mark.drain
+mark.kept:
+  %kept.more = add i64 %kept, 1
+  br label %mark.on
+mark.drop:
+  %unnoted = and i32 %word, -1073741825
+  store i32 %unnoted, ptr %s
+  ; a gray one that counts nothing is being tried from an earlier root; only one outside that is truly dead
+  %gray = icmp eq i32 %colour, 268435456
+  %kept.on = or i1 %alive, %gray
+  br i1 %kept.on, label %mark.on, label %mark.free
+mark.free:
+  ; it died while noted: its references are gone already, its memory goes now
+  %size = call fastcc i64 @fs_size(ptr %s)
+  call fastcc void @heap_free(ptr %s, i64 %size)
+  br label %mark.on
+mark.on:
+  %kept.next = phi i64 [ %kept.more, %mark.kept ], [ %kept, %mark.drop ], [ %kept, %mark.free ]
+  %i.next = add i64 %i, 1
+  br label %mark
+; what something outside still holds gets its counts back, with all behind it; the rest is white
+scan.start:
+  br label %scan
+scan:
+  %j = phi i64 [ 0, %scan.start ], [ %j.next, %scan.on ]
+  %scan.more = icmp ult i64 %j, %kept
+  br i1 %scan.more, label %scan.root, label %gather.start
+scan.root:
+  %at2 = getelementptr ptr, ptr %items, i64 %j
+  %r = load ptr, ptr %at2
+  call fastcc void @vec_push(ptr @cyc.work, ptr %r)
+  br label %scan.drain
+scan.drain:
+  %y = call fastcc ptr @vec_pop(ptr @cyc.work)
+  %scanned = icmp eq ptr %y, null
+  br i1 %scanned, label %scan.on, label %scan.one
+scan.one:
+  %wy = load i32, ptr %y
+  %cy = and i32 %wy, 805306368
+  %isgray = icmp eq i32 %cy, 268435456
+  br i1 %isgray, label %scan.gray, label %scan.drain
+scan.gray:
+  %hy = and i32 %wy, 268435455
+  %external = icmp ne i32 %hy, 0
+  br i1 %external, label %scan.live, label %scan.dead
+scan.live:
+  call fastcc void @cyc_scan_black(ptr %y)
+  br label %scan.drain
+scan.dead:
+  %wc = and i32 %wy, -805306369
+  %whited = or i32 %wc, 536870912
+  store i32 %whited, ptr %y
+  call fastcc void @fs_visit(ptr %y, i32 1)
+  br label %scan.drain
+scan.on:
+  %j.next = add i64 %j, 1
+  br label %scan
+; all the garbage is found before any of it is freed, since white objects refer to each other
+gather.start:
+  br label %gather
+gather:
+  %k = phi i64 [ 0, %gather.start ], [ %k.next, %gather.on ]
+  %gather.more = icmp ult i64 %k, %kept
+  br i1 %gather.more, label %gather.root, label %free.start
+gather.root:
+  %at3 = getelementptr ptr, ptr %items, i64 %k
+  %g = load ptr, ptr %at3
+  %wg = load i32, ptr %g
+  %ug = and i32 %wg, -1073741825
+  store i32 %ug, ptr %g
+  call fastcc void @cyc_edge(ptr %g, i32 3)
+  br label %gather.drain
+gather.drain:
+  %z = call fastcc ptr @vec_pop(ptr @cyc.work)
+  %gathered = icmp eq ptr %z, null
+  br i1 %gathered, label %gather.on, label %gather.one
+gather.one:
+  call fastcc void @vec_push(ptr @cyc.white, ptr %z)
+  call fastcc void @fs_visit(ptr %z, i32 3)
+  br label %gather.drain
+gather.on:
+  %k.next = add i64 %k, 1
+  br label %gather
+free.start:
+  ; what freeing the garbage suspects anew is for the next collection
+  store i64 0, ptr %countAt
+  %whiteAt = getelementptr %vec, ptr @cyc.white, i32 0, i32 1
+  %garbage = load i64, ptr %whiteAt
+  %white = load ptr, ptr @cyc.white
+  br label %release
+; first every piece of garbage lets go of what it holds, while all of it can still be read: what dies of that waits
+release:
+  %m = phi i64 [ 0, %free.start ], [ %m.next, %release.one ]
+  %release.more = icmp ult i64 %m, %garbage
+  br i1 %release.more, label %release.one, label %released
+release.one:
+  %at4 = getelementptr ptr, ptr %white, i64 %m
+  %w = load ptr, ptr %at4
+  call fastcc void @fs_release_garbage(ptr %w)
+  %m.next = add i64 %m, 1
+  br label %release
+released:
+  %d = call fastcc ptr @vec_dead()
+  %nodead = icmp eq ptr %d, null
+  br i1 %nodead, label %free, label %free.dead
+free.dead:
+  call fastcc void @rc_release(ptr %d)
+  br label %free
+free:
+  %f = call fastcc ptr @vec_pop(ptr @cyc.white)
+  %freedAll = icmp eq ptr %f, null
+  br i1 %freedAll, label %adapt, label %free.one
+free.one:
+  %fsize = call fastcc i64 @fs_size(ptr %f)
+  call fastcc void @heap_free(ptr %f, i64 %fsize)
+  br label %free
+adapt:
+  ; a collection that found little waits longer for the next: live cyclic structures are not walked over and over
+  %four = shl i64 %garbage, 2
+  %little = icmp ult i64 %four, %count
+  %limit = load i64, ptr @cyc.threshold
+  %longer = shl i64 %limit, 1
+  %next.limit = select i1 %little, i64 %longer, i64 10000
+  store i64 %next.limit, ptr @cyc.threshold
+  ret void
+}
+
+; what `rc_child` left to be released, or null
+define internal fastcc ptr @vec_dead() {
+  %count = load i64, ptr @dead.count
+  %none = icmp eq i64 %count, 0
+  br i1 %none, label %empty, label %take
+empty:
+  ret ptr null
+take:
+  %less = sub i64 %count, 1
+  store i64 %less, ptr @dead.count
+  %items = load ptr, ptr @dead.items
+  %slot = getelementptr ptr, ptr %items, i64 %less
+  %p = load ptr, ptr %slot
+  ret ptr %p
+}
+
+; at the end of a run: until nothing is suspect
+define internal void @cyc_finish() {
+entry:
+  br label %again
+again:
+  %count = load i64, ptr getelementptr (%vec, ptr @cyc.roots, i32 0, i32 1)
+  %none = icmp eq i64 %count, 0
+  br i1 %none, label %done, label %collect
+collect:
+  call fastcc void @cyc_collect()
+  br label %again
 done:
   ret void
 }
@@ -300,6 +697,7 @@ done:
 
 define internal tailcc void @"wasi.proc_exit"(i32 %code) {
   call void @fs_drop_globals()
+  call void @cyc_finish()
   call void @rc_report()
   call void @exit(i32 %code)
   unreachable
@@ -493,6 +891,7 @@ define i32 @main(i32 %argc, ptr %argv) {
   call void @fs_init_globals()
   call tailcc void @"f._start"()
   call void @fs_drop_globals()
+  call void @cyc_finish()
   call void @rc_report()
   ret i32 0
 }

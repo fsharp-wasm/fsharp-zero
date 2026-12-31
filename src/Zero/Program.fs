@@ -1,5 +1,6 @@
 /// fsz build <file.fs>... [-o app.wasm] [--wat]
 /// fsz build --native <file.fs>... [-o app]     a native program with our own memory management, through LLVM
+///                                              (--explain: why it has a cycle collector)
 ///           --trust-proofs    what is proven is not checked again when the program runs
 /// fsz check <file.fs>...      everything the back end cannot compile yet, most frequent first
 ///           --places          each place of each gap, not only the first
@@ -22,10 +23,12 @@ type private Options =
         Wat: bool
         Native: bool
         TrustProofs: bool
+        /// say why the program has what it has at run time
+        Explain: bool
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat] [--trust-proofs]\n       fsz build --native <file.fs>... [-o <app>] [--trust-proofs]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run [--dir <directory>]... <app.wasm> [argument]..."
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat] [--trust-proofs]\n       fsz build --native <file.fs>... [-o <app>] [--trust-proofs] [--explain]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run [--dir <directory>]... <app.wasm> [argument]..."
     2
 
 let rec private parse (options: Options) (arguments: string list) =
@@ -35,6 +38,7 @@ let rec private parse (options: Options) (arguments: string list) =
     | "--wat" :: rest -> parse { options with Wat = true } rest
     | "--native" :: rest -> parse { options with Native = true } rest
     | "--trust-proofs" :: rest -> parse { options with TrustProofs = true } rest
+    | "--explain" :: rest -> parse { options with Explain = true } rest
     | source :: rest when not (source.StartsWith "-") ->
         parse
             { options with
@@ -170,7 +174,7 @@ let private build (options: Options) =
             match complete with
             | Some(compiler, complete) when inPlace compiler complete && (not compiler.HasGuards || guard program) ->
                 if options.Native then
-                    Native.build options.Output compiler.GrowsOnly complete
+                    Native.build options.Output options.Explain compiler.GrowsOnly complete
                 else
                     let complete = Loops.selfTail complete
                     write options.Output complete
@@ -267,6 +271,7 @@ let main argv =
                     Wat = false
                     Native = false
                     TrustProofs = false
+                    Explain = false
                 }
                 rest
         with

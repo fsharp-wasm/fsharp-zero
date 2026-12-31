@@ -19,6 +19,30 @@ is LLVM IR, ours included ([runtime.ll](../src/Zero/Native/runtime.ll)), and `cl
   does not overflow the stack.
 - **Checks** that WebAssembly makes (bounds, casts, division by zero, a float with no integer) stop the program here too.
 
+## Cycles
+
+Counting alone never frees what reaches itself. A collector does, and **only for the types that can** ([Cycles.fs](../src/Zero/Native/Cycles.fs)): a cycle is closed by writing into a value that exists, so a type is a
+candidate if it lies on a cycle of the graph of types with an edge that is written (a field something sets, an element of an array). Records without `mutable`, unions, tuples, lists, maps and sets are not: a list's
+tail is written only while the list is built.
+
+- **A program without candidates has no collector**: no call, no test, no flag. In one that has some, only the drops of a value whose static type can be a candidate do more than count.
+- **Trial deletion** (Bacon and Rajan, synchronous): a candidate whose count goes down but not to zero is noted. A collection takes the counts of everything behind the noted ones away, gives them back to what is
+  still held from outside, and frees the rest. It needs no roots, no stack maps and no knowledge of the registers, since a count is who holds a value. It walks candidates only; what else a garbage object holds is
+  dropped as usual. The walk has stacks of its own, so a long chain does not overflow.
+- **When:** where an object is asked for, once 10 000 are noted, and at the end of the program. A collection that frees less than a quarter of what was noted doubles the number for the next one.
+- **The flags are in the word of the count** (colour, noted). The reference reuse asks for a count of exactly 1, so what the collector has noted is never built over.
+- **What the trial looks at is decided by what a value is**, not by what a field says: an `obj` or a base class may hold either kind, and what cannot form a cycle is counted as ever.
+- **`fsz build --native --explain` says why a program pays**, one way round per group of types that reach each other:
+
+```
+cycle collector: watches what can reach itself, one way round each:
+  Node.Next -> Option.Some(0) -> Node
+  array[] -> Box.Items -> array
+  Actor.Handle -> closure.c1 -> Actor
+```
+
+- `cases/cycles.fs`: 825 762 objects, rings, back links, a rewired graph, an array, a closure and an `obj` field that reach themselves; **0** left, under valgrind without an error (2026-12-31).
+
 ## A guarantee: `[<InPlace>]`
 
 Reuse is an optimisation, and an optimisation can stop happening without anyone noticing. `[<InPlace>]` turns it into something the build checks: **every cell the function builds is paid for by a cell of that size that it takes
@@ -66,7 +90,7 @@ It is off by default: if the prover is wrong, a checked program stops, and an un
 `ENGINES=native tests/zero/wasm/run.sh tests/zero/wasm/cases/*` compares each program with .NET and counts what is left at its end; with `FSZ_RC_CHECK=1` every cell comes from `malloc` and the program runs under
 valgrind, so that a use after a free fails the case. `FSZ_RC_STATS=1 ./app` prints what a program allocated, freed and left.
 
-2026-12-27: 71 of 73 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects, except `events` and `rec-values`, which build cycles. The other two need files.
+2026-12-31: 77 of 79 cases give what .NET gives, natively and under valgrind, without a memory error; each of them that ends normally leaves **0** objects, which the gate now requires. The other two need files.
 A case that begins with `// native: reuses` also fails when no cell was reused ([reuse.fs](../tests/zero/wasm/cases/reuse.fs)).
 `// native: checked f` and `unchecked g` say whether a function still tests its indices ([proofs.fs](../tests/zero/wasm/cases/proofs.fs)). Of the `[<InPlace>]` promise: a loop through marked functions allocated 1 193 cells
 in 10 rounds and 1 193 in 10 000.
@@ -87,7 +111,7 @@ In the WebAssembly module a function that calls itself in tail position is a loo
 
 ## Limits
 
-- **Cycles are not collected.** A mutable record, array or closure that reaches itself is never freed. A program without such a structure frees everything. A handler that refers to its own event is such a cycle (12 cells in `cases/events.fs`), and so is a value of a `let rec` that reaches itself (17 cells in `cases/rec-values.fs`).
+- **A collection stops the program** for as long as it takes to walk what is behind the noted objects. Pause times are not measured.
 - **The host**: standard input and output, arguments and the environment are there. Files are not: `fsz build --native` names what is missing.
 - **One thread**; the counts are not atomic.
 - Recursion that is not in tail position is bounded by the native stack.
@@ -101,7 +125,7 @@ In the WebAssembly module a function that calls itself in tail position is a loo
 2. ~~Reuse.~~ done 2026-12-26 within a function, and in the library's main list functions; next: through inlining, so that reuse crosses a call.
 3. **Proofs instead of counts and checks**: ~~an index proven by a [contract](lean.md) needs no bounds check~~ done 2026-12-26 (`--trust-proofs`); open: where a value is known to be unshared, no counting.
 4. **Regions, inferred**: what does not outlive a call goes on the stack or into an arena that is freed at once.
-5. **Cycles, by type**: only types that can be part of one (through something mutable) are candidates of a trial deletion; the others never pay. In [`.fsz`](language.md) immutable data cannot form one.
+5. ~~Cycles, by type.~~ done 2026-12-31; next: the candidates of a module with many are narrowed by following what is written into the field, not only its type, and collections are cut into steps.
 6. **Threads**: counts stay plain until a value is shared between threads.
 7. **Layout of data**: arrays of records as columns where the program reads by field.
 
