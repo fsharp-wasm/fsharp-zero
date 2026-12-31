@@ -234,6 +234,12 @@ let writeLine (fd: int) (text: string) : unit = write fd (concat text "\n")
 /// one scalar of a value computed while the program is built (`[<Comptime>]`)
 let comptimeScalar (value: int64) : unit = writeLine 1 (concat "\u0001" (int64ToString value))
 
+/// nanoseconds of the monotonic clock: what `Stopwatch.GetTimestamp` counts, as .NET does on Linux
+let timestamp () : int64 =
+    reserve 136
+    Wasm.clockTimeGet 1 1L 128 |> ignore
+    int64 (uint32 (Wasm.load32 128)) ||| (int64 (Wasm.load32 132) <<< 32)
+
 /// one subscription of WASI's `poll_oneoff` to the monotonic clock: 48 bytes at 16, its event at 64, their number at 96
 let sleep (milliseconds: int64) : unit =
     if Wasm.memorySize () = 0 then

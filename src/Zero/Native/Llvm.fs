@@ -28,6 +28,8 @@ let private hosted =
             "args_get"
             "environ_sizes_get"
             "environ_get"
+            "clock_time_get"
+            "poll_oneoff"
         ]
 
 /// why a program is stopped

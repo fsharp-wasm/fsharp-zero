@@ -115,6 +115,9 @@ module Encodings =
     let GetString_x (encoding: TextEncoding) (bytes: byte[]) : string =
         if isNull bytes then nullArg "bytes" else GetString_xii encoding bytes 0 bytes.Length
 
+module Stopwatches =
+    let GetTimestamp_ () = Runtime.timestamp ()
+
 module Environments =
     /// read from the host when first asked for, and changed by the program after that
     let mutable private variables: Map<string, string> option = None

@@ -454,6 +454,7 @@ let private methodModules =
         yield "System.Console", "Consoles"
         yield "System.IO.Directory", "Directories"
         yield "System.Environment", "Environments"
+        yield "System.Diagnostics.Stopwatch", "Stopwatches"
         yield "System.Threading.CancellationToken", "Cancellations"
         yield "System.Collections.Generic.KeyValuePair`2", "KeyValues"
     ]
@@ -503,6 +504,7 @@ let private hostCalls =
         "pathUnlinkFile", ("path_unlink_file", [ i32; i32; i32 ])
         "pathRename", ("path_rename", [ i32; i32; i32; i32; i32; i32 ])
         "pollOneoff", ("poll_oneoff", [ i32; i32; i32; i32 ])
+        "clockTimeGet", ("clock_time_get", [ i32; i64; i32 ])
         "environSizesGet", ("environ_sizes_get", [ i32; i32 ])
         "environGet", ("environ_get", [ i32; i32 ])
         "argsSizesGet", ("args_sizes_get", [ i32; i32 ])
@@ -4326,6 +4328,8 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
                 (i32 (int value), returns.Head) :: stack
             | I_ldsfld(_, field), _ when field.DeclaringTypeRef.FullName = "System.IO.TextWriter" && field.Name = "Null" ->
                 (this.Library("TextWriters", "Null_", [], [ unitValue ]), returns.Head) :: stack
+            | I_ldsfld(_, field), _ when field.DeclaringTypeRef.FullName = "System.Diagnostics.Stopwatch" && field.Name = "Frequency" ->
+                (WExpr.Const(WConst.I64 1_000_000_000L), returns.Head) :: stack
             | I_ldsfld(_, field), _ when field.DeclaringTypeRef.FullName = "System.String" && field.Name = "Empty" ->
                 (ir.Literal "", returns.Head) :: stack
             | I_ldsfld(_, field), _ when field.DeclaringTypeRef.FullName = "System.Boolean" ->

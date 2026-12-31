@@ -47,6 +47,8 @@ let pathRemoveDirectory (fd: int) (path: int) (length: int) : int = instruction 
 let pathUnlinkFile (fd: int) (path: int) (length: int) : int = instruction ()
 let pathRename (fd: int) (path: int) (length: int) (toFd: int) (toPath: int) (toLength: int) : int = instruction ()
 let pollOneoff (subscriptions: int) (events: int) (count: int) (written: int) : int = instruction ()
+/// nanoseconds of the clock (1: monotonic), 8 bytes at `result`
+let clockTimeGet (clock: int) (precision: int64) (result: int) : int = instruction ()
 /// a trap: the host reports the program as aborted
 let abort () : unit = instruction ()
 

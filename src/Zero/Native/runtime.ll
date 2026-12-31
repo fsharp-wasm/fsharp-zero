@@ -6,6 +6,8 @@
 ; One thread: the counts are not atomic.
 
 declare noalias ptr @malloc(i64)
+declare i32 @clock_gettime(i32, ptr)
+declare i32 @nanosleep(ptr, ptr)
 declare void @free(ptr)
 declare ptr @realloc(ptr, i64)
 declare i64 @write(i32, ptr, i64)
@@ -858,6 +860,46 @@ define internal tailcc i32 @"wasi.environ_sizes_get"(i32 %countAt, i32 %sizeAt) 
   %list = load ptr, ptr @environ
   %r = call i32 @strings_sizes(ptr %list, i32 %count, i32 %countAt, i32 %sizeAt)
   ret i32 %r
+}
+
+; CLOCK_MONOTONIC (1), as nanoseconds: WASI and Linux count the clocks alike
+define internal tailcc i32 @"wasi.clock_time_get"(i32 %clock, i64 %precision, i32 %result) {
+  %time = alloca [2 x i64]
+  %failed = call i32 @clock_gettime(i32 %clock, ptr %time)
+  %seconds = load i64, ptr %time
+  %at = getelementptr i64, ptr %time, i32 1
+  %part = load i64, ptr %at
+  %billions = mul i64 %seconds, 1000000000
+  %nanoseconds = add i64 %billions, %part
+  %out = call ptr @mem_at(i32 %result)
+  store i64 %nanoseconds, ptr %out, align 1
+  ret i32 %failed
+}
+
+; the one subscription a program makes is a sleep: its nanoseconds are at byte 24, the event it gets back is all zero
+define internal tailcc i32 @"wasi.poll_oneoff"(i32 %subscriptions, i32 %events, i32 %count, i32 %written) {
+entry:
+  %time = alloca [2 x i64]
+  %at = add i32 %subscriptions, 24
+  %p = call ptr @mem_at(i32 %at)
+  %wanted = load i64, ptr %p, align 1
+  %seconds = udiv i64 %wanted, 1000000000
+  store i64 %seconds, ptr %time
+  %rest = urem i64 %wanted, 1000000000
+  %part = getelementptr i64, ptr %time, i32 1
+  store i64 %rest, ptr %part
+  br label %sleep
+sleep:
+  ; an interrupted sleep leaves what is left of it
+  %interrupted = call i32 @nanosleep(ptr %time, ptr %time)
+  %again = icmp ne i32 %interrupted, 0
+  br i1 %again, label %sleep, label %woken
+woken:
+  %event = call ptr @mem_at(i32 %events)
+  call void @llvm.memset.p0.i64(ptr %event, i8 0, i64 32, i1 false)
+  %n = call ptr @mem_at(i32 %written)
+  store i32 1, ptr %n, align 1
+  ret i32 0
 }
 
 define internal tailcc i32 @"wasi.environ_get"(i32 %pointers, i32 %buffer) {
