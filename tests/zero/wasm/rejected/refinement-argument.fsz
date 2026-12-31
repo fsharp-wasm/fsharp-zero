@@ -1,4 +1,4 @@
-// expect: cannot prove `0 <= i`, which `get` requires
+// expect: cannot prove `0 <= i`, which `get` requires; what is known allows i = -1
 module Demo
 
 let get (items: int[]) (i: int when 0 <= i) = items[i]
