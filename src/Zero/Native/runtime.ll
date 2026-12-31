@@ -247,6 +247,16 @@ done:
 @cyc.black = internal global %vec zeroinitializer
 @cyc.white = internal global %vec zeroinitializer
 @cyc.threshold = internal global i64 10000
+@cyc.walked = internal global i64 0
+@cyc.total = internal global i64 0
+@.walked = private unnamed_addr constant [21 x i8] c"cycles: %lld walked\0A\00"
+
+define internal fastcc void @cyc_walk() alwaysinline {
+  %walked = load i64, ptr @cyc.walked
+  %more = add i64 %walked, 1
+  store i64 %more, ptr @cyc.walked
+  ret void
+}
 
 define internal fastcc void @vec_push(ptr %v, ptr %p) {
   %countAt = getelementptr %vec, ptr %v, i32 0, i32 1
@@ -384,6 +394,7 @@ trial:
   store i32 %after, ptr %p
   br i1 %gray, label %done, label %follow
 follow:
+  call fastcc void @cyc_walk()
   call fastcc void @vec_push(ptr @cyc.work, ptr %p)
   br label %done
 look:
@@ -458,6 +469,7 @@ mark.gray:
   store i32 %grayed, ptr %s
   %keepAt = getelementptr ptr, ptr %items, i64 %kept
   store ptr %s, ptr %keepAt
+  call fastcc void @cyc_walk()
   call fastcc void @fs_visit(ptr %s, i32 0)
   br label %mark.drain
 mark.drain:
@@ -583,12 +595,18 @@ free.one:
   call fastcc void @heap_free(ptr %f, i64 %fsize)
   br label %free
 adapt:
-  ; a collection that found little waits longer for the next: live cyclic structures are not walked over and over
-  %four = shl i64 %garbage, 2
-  %little = icmp ult i64 %four, %count
-  %limit = load i64, ptr @cyc.threshold
-  %longer = shl i64 %limit, 1
-  %next.limit = select i1 %little, i64 %longer, i64 10000
+  ; the next collection waits for as many suspects as this one walked through objects that lived: however large what is
+  ; held, a noted object costs a bounded walk
+  %walked = load i64, ptr @cyc.walked
+  store i64 0, ptr @cyc.walked
+  %total = load i64, ptr @cyc.total
+  %total.more = add i64 %total, %walked
+  store i64 %total.more, ptr @cyc.total
+  ; a quarter of them: four visits to a noted object at most, and less garbage waiting than a whole would leave
+  %survived = sub i64 %walked, %garbage
+  %part = ashr i64 %survived, 2
+  %large = icmp sgt i64 %part, 10000
+  %next.limit = select i1 %large, i64 %part, i64 10000
   store i64 %next.limit, ptr @cyc.threshold
   ret void
 }
@@ -690,6 +708,11 @@ report:
   %u = load i64, ptr @rc.reuses
   %live = sub i64 %a, %f
   call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @.stats, i64 %a, i64 %u, i64 %f, i64 %live)
+  %walked = load i64, ptr @cyc.total
+  %collected = icmp ne i64 %walked, 0
+  br i1 %collected, label %cycles, label %done
+cycles:
+  call i32 (i32, ptr, ...) @dprintf(i32 2, ptr @.walked, i64 %walked)
   br label %done
 done:
   ret void

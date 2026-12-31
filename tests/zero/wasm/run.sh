@@ -111,6 +111,12 @@ $(head -3 "$out/$name.fsz")"
                 done < <(sed -n 's|^// native: explains ||p' "$case")
                 [ -z "$problem" ] || break
             fi
+            # `// native: walks under N`: what the cycle collector looked at, all collections together
+            limit=$(sed -n 's|^// native: walks under ||p' "$case")
+            if [ $engine = native ] && [ -n "$limit" ] && ! { walked=$(sed -n 's/^cycles: \([0-9]*\) walked$/\1/p' "$out/$name.native.err") && [ "${walked:-0}" -lt "$limit" ]; }; then
+                problem="native: the collector walked $walked objects, $limit at most"
+                break
+            fi
             # a case that says `// native: reuses` has to build into cells it took apart
             if [ $engine = native ] && grep -q '^// native: reuses' "$case" && ! grep -q ' [1-9][0-9]* reused' "$out/$name.native.err"; then
                 problem="native: no cell was reused"

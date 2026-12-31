@@ -29,7 +29,9 @@ tail is written only while the list is built.
 - **Trial deletion** (Bacon and Rajan, synchronous): a candidate whose count goes down but not to zero is noted. A collection takes the counts of everything behind the noted ones away, gives them back to what is
   still held from outside, and frees the rest. It needs no roots, no stack maps and no knowledge of the registers, since a count is who holds a value. It walks candidates only; what else a garbage object holds is
   dropped as usual. The walk has stacks of its own, so a long chain does not overflow.
-- **When:** where an object is asked for, once 10 000 are noted, and at the end of the program. A collection that frees less than a quarter of what was noted doubles the number for the next one.
+- **When:** where an object is asked for, once enough are noted, and at the end of the program. Enough is 10 000, or a quarter of the objects the last collection walked and found alive: however large the live graph, a
+  noted object costs a bounded walk. Measured 2026-12-31, a ring of 1 000 000 nodes held while 1 000 000 small rings die with an edge into it (7 000 072 objects): **2.53 s** and 105 MB when the number
+  depended on the garbage found, **0.26 s** and 131 MB with this rule.
 - **The flags are in the word of the count** (colour, noted). The reference reuse asks for a count of exactly 1, so what the collector has noted is never built over.
 - **What the trial looks at is decided by what a value is**, not by what a field says: an `obj` or a base class may hold either kind, and what cannot form a cycle is counted as ever.
 - **`fsz build --native --explain` says why a program pays**, one way round per group of types that reach each other:
