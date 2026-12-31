@@ -1,4 +1,4 @@
-// expect: cannot prove `0 <= i && i < items.Length`, which `get` requires
+// expect: cannot prove `0 <= i && i < items.Length`, which `get` requires; what is known allows i = 0, items.Length = 0
 namespace FSharp.Zero
 
 module Contracts =

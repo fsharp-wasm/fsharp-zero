@@ -84,8 +84,8 @@ $(head -3 "$out/$name.fsz")"
         expected=$?
         for engine in "${engines[@]}"; do
             if [ "$engine" = native ]; then
-                if ! "$dotnet" "$fsz" build --native "${options[@]}" "${sources[@]}" -o "$out/$name.exe" >"$out/$name.native.err" 2>&1; then
-                    problem="native: $(grep -m3 -E 'error|Exception|fsz:' "$out/$name.native.err" | cut -c1-300)"
+                if ! "$dotnet" "$fsz" build --native --explain "${options[@]}" "${sources[@]}" -o "$out/$name.exe" >"$out/$name.explain" 2>"$out/$name.native.err"; then
+                    problem="native: $(cat "$out/$name.explain" "$out/$name.native.err" | grep -m3 -E 'error|Exception|fsz:' | cut -c1-300)"
                     break
                 fi
                 (fresh "$name" && FSZ_RC_STATS=1 ${FSZ_RC_CHECK:+valgrind --error-exitcode=99 --leak-check=no -q} "$out/$name.exe" "${arguments[@]}" <"$out/stdin" >"$out/$name.$engine" 2>"$out/$name.$engine.err"; exit $?) 2>/dev/null
@@ -104,9 +104,27 @@ $(head -3 "$out/$name.fsz")"
                 done
                 [ -z "$problem" ] || break
             fi
+            # `// native: explains <text>` lines name what `--explain` has to say
+            if [ $engine = native ]; then
+                while IFS= read -r told; do
+                    grep -qF -- "$told" "$out/$name.explain" || problem="native: --explain does not say '$told'"
+                done < <(sed -n 's|^// native: explains ||p' "$case")
+                [ -z "$problem" ] || break
+            fi
+            # `// native: walks under N`: what the cycle collector looked at, all collections together
+            limit=$(sed -n 's|^// native: walks under ||p' "$case")
+            if [ $engine = native ] && [ -n "$limit" ] && ! { walked=$(sed -n 's/^cycles: \([0-9]*\) walked$/\1/p' "$out/$name.native.err") && [ "${walked:-0}" -lt "$limit" ]; }; then
+                problem="native: the collector walked $walked objects, $limit at most"
+                break
+            fi
             # a case that says `// native: reuses` has to build into cells it took apart
             if [ $engine = native ] && grep -q '^// native: reuses' "$case" && ! grep -q ' [1-9][0-9]* reused' "$out/$name.native.err"; then
                 problem="native: no cell was reused"
+                break
+            fi
+            # a native program that ends well has given back every cell, those that reached themselves too
+            if [ $engine = native ] && [ $actual -eq 0 ] && ! grep -q '^rc: .* 0 live$' "$out/$name.native.err"; then
+                problem="native: $(grep -m1 '^rc:' "$out/$name.native.err")"
                 break
             fi
             if [ $actual -ne $expected ] || ! cmp -s "$out/$name.net" "$out/$name.$engine"; then
@@ -124,8 +142,7 @@ $(grep -m3 -i error "$out/$name.$engine.err")"
         if [[ $case == */rejected/* ]]; then
             printf '  ok    %-20s rejected\n' "$name"
         else
-            left=$([ -f "$out/$name.native" ] && sed -n 's/^rc: .*freed, \([0-9]*\) live$/\1 live/p' "$out/$name.native.err")
-            printf '  ok    %-20s %6s bytes  %s\n' "$name" "$(stat -c %s "$out/$name.wasm")" "$left"
+            printf '  ok    %-20s %6s bytes\n' "$name" "$(stat -c %s "$out/$name.wasm")"
         fi
     else
         failed=$((failed + 1))

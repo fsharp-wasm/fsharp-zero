@@ -64,6 +64,6 @@ A `mutable` local that does not leave its function stays, and so do arrays. A va
 ## Order
 
 1. ~~The front end reads `.fsz` with `when` on parameters and results.~~ done 2026-12-26
-2. Conditions on types, records and unions.
+2. Conditions on types: ~~records~~ (as F#, [lean.md](lean.md), 2026-12-31), unions, and `when` on the type in `.fsz`.
 3. The restrictions, each with a diagnostic that names what to write instead.
 4. `Vector<n>`, then type classes.

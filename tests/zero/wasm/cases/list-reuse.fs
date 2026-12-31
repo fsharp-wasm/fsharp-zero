@@ -1,3 +1,4 @@
+// native: explains cycle collector: none
 // native: reuses
 // the library's list functions build into the cells of a list nothing else holds; a shared one stays what it was
 let show list = String.concat "," (List.map string list)

@@ -1,6 +1,9 @@
 /// Refinements: what a function requires of its arguments and promises of its result, written as ordinary F#
 /// (`requires`, `ensures` and `check` of `FSharp.Zero.Contracts`) and proven when the program is built.
 ///
+/// A record may promise something of all its values, its invariant: a member whose body is `invariant (condition)`.  It
+/// is proven wherever the record is made and known wherever a value of its type is met.
+///
 /// What is known at a point of a program: the conditions of the branches taken to it, the definitions of the values
 /// it names, and the promises of what was called.  Only what cannot change is known: a mutable value or field is
 /// anything at each read.  Arithmetic counts as that of the integers only where it is proven not to wrap around.
@@ -241,14 +244,43 @@ let private source (m: range) =
 let private place (m: range) =
     $"{m.FileName}:{m.StartLine}:{m.StartColumn}"
 
+/// what every value of a record type promises: the conditions of its members, each over its own `this`
+type private Invariants = Dictionary<string, ResizeArray<Val * Expr>>
+
+/// the type a member promises something of, if it is one of the invariants: its record, `this` and the condition.
+/// `Error` where `invariant` stands but cannot be an invariant
+let private invariantOf (v: Val) (body: Expr) : Result<TyconRef * Val * Expr, string> option =
+    match peel [] body with
+    | (this :: _) :: _, inner ->
+        match contractCall "invariant" inner with
+        | Some [ condition ] when v.MemberInfo.IsSome ->
+            let tcref = v.MemberApparentEntity
+
+            if not tcref.IsRecordTycon then
+                Some(Error "an invariant is a member of a record")
+            elif tcref.IsStructOrEnumTycon then
+                // a struct has a value nothing made: all zeros
+                Some(Error $"`{tcref.DisplayName}` is a struct, whose default nothing proves: it can have no invariant")
+            else
+                match tcref.TrueInstanceFieldsAsList |> List.tryFind (fun f -> f.IsMutable) with
+                | Some field ->
+                    Some(Error $"`{tcref.DisplayName}` has an invariant, so `{field.LogicalName}` cannot be mutable")
+                | None -> Some(Ok(tcref, this, condition))
+        | _ -> None
+    | _ -> None
+
 // ── the checker ──────────────────────────────────────────────────────────────
 
-type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, definitions: Dictionary<string, Expr>, leading: HashSet<string>)
+type private Checker
+    (g: TcGlobals, contracts: Dictionary<string, Contract>, invariants: Invariants, definitions: Dictionary<string, Expr>, leading: HashSet<string>)
     =
+    /// the types whose invariant is being read, which may speak of another value of the same type
+    let assuming = HashSet<string>()
     let mutable names = 0
     /// what holds of a variable wherever it is read: the range of its type
     let mutable axioms: Formula list = []
     let members = Dictionary<struct (int * string), Value>()
+    let spoken = Dictionary<Stamp, string>()
     let evaluating = HashSet<string>()
 
     /// the references to contracts that were checked, and what could not be proven
@@ -296,7 +328,29 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
             Number value
         | None when typeEquiv g measured g.int64_ty || typeEquiv g measured g.uint64_ty -> Number(variable (this.Name()))
         | None when typeEquiv g measured g.bool_ty -> Truth(atMost (constant 1L) (variable (this.Name())))
-        | None -> Place(this.Name())
+        | None ->
+            let place = this.Name()
+
+            // whatever made it has proven what its type promises
+            match tryTcrefOfAppTy g measured with
+            | ValueSome tcref when invariants.ContainsKey(fullName tcref) && assuming.Add(fullName tcref) ->
+                for _, definitions, formula in this.Promised(tcref, Place place) do
+                    axioms <- formula :: definitions @ axioms
+
+                assuming.Remove(fullName tcref) |> ignore
+            | _ -> ()
+
+            Place place
+
+    /// the invariants of `tcref` as they speak of `value`: each condition with what evaluating it defines (the values of
+    /// `&&` and the like) and its formula
+    member private this.Promised(tcref: TyconRef, value: Value) : (Expr * Formula list * Formula) list =
+        [
+            for self, condition in invariants[fullName tcref] do
+                let state = { Facts = []; Values = Map.ofList [ self.Stamp, value ] }
+                let known, formula = this.Holds(false, state, condition)
+                condition, known.Facts, formula
+        ]
 
     member private this.Number() = variable (this.Name())
 
@@ -311,6 +365,9 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
         }
 
     member private _.Set(state: State, v: Val, value: Value) =
+        if not v.IsCompilerGenerated then
+            spoken[v.Stamp] <- v.DisplayName
+
         { state with
             Values = state.Values.Add(v.Stamp, value)
         }
@@ -428,6 +485,72 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
 
     member private this.Fail(m: range, message: string) = this.Failures.Add((m, message))
 
+    /// the names the program gave to what is a variable here, for a counterexample: values, their lengths and fields
+    member private _.Names(state: State) : Map<int, string> =
+        let variableOf (value: Value) =
+            match value with
+            | Number n when n.Constant = 0L && n.Terms.Count = 1 ->
+                n.Terms |> Map.toSeq |> Seq.head |> fun (x, c) -> if c = 1L then Some x else None
+            | _ -> None
+
+        // the oldest binding of a variable names it: an argument keeps its name in the function it is given to
+        let values = state.Values |> Map.toList
+
+        let places =
+            (Map.empty, values)
+            ||> List.fold (fun names (stamp, value) ->
+                match value, spoken.TryGetValue stamp with
+                | Place p, (true, name) when not (Map.containsKey p names) -> names.Add(p, name)
+                | _ -> names)
+
+        // and what a field of something named holds, as deep as it goes
+        let places =
+            let rec grow (names: Map<int, string>) =
+                let more =
+                    (names, members)
+                    ||> Seq.fold (fun names (KeyValue(struct (p, part), value)) ->
+                        match value, Map.tryFind p names with
+                        | Place q, Some place when not (names.ContainsKey q) -> names.Add(q, $"{place}.{part}")
+                        | _ -> names)
+
+                if more.Count = names.Count then names else grow more
+
+            grow places
+
+        let numbers =
+            (Map.empty, values)
+            ||> List.fold (fun names (stamp, value) ->
+                match variableOf value, spoken.TryGetValue stamp with
+                | Some x, (true, name) when not (Map.containsKey x names) -> names.Add(x, name)
+                | _ -> names)
+
+        (numbers, members)
+        ||> Seq.fold (fun names (KeyValue(struct (p, part), value)) ->
+            match variableOf value, places.TryFind p with
+            | Some x, Some place when not (names.ContainsKey x) -> names.Add(x, $"{place}.{part}")
+            | _ -> names)
+
+    /// `goal` could not be proven: values that what is known allows and the goal does not hold for
+    member private this.Example(state: State, goal: Formula) =
+        match counterexample (state.Facts @ axioms) goal with
+        | Some values ->
+            let names = this.Names state
+
+            // the model holds the variables that are connected to the goal
+            let shown =
+                [
+                    for KeyValue(x, value) in values do
+                        match names.TryFind x with
+                        | Some name -> $"{name} = {value}"
+                        | None -> ()
+                ]
+
+            if shown.IsEmpty then
+                ""
+            else
+                "; what is known allows " + String.concat ", " (shown |> List.sort |> List.truncate 8)
+        | None -> ""
+
     /// a call of a function with a contract: what it requires has to follow, and what it promises is known after
     member private this.Contracted(checking: bool, state: State, contract: Contract, m: range, arguments: Expr list, ty: TType) =
         let given, rest = List.splitAt contract.Groups.Length arguments
@@ -461,7 +584,10 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
                     this.Holds(false, { callee with Facts = state.Facts }, requirement)
 
                 if checking && not (this.Proves(known, condition)) then
-                    this.Fail(m, $"cannot prove `{source requirement.Range}`, which `{contract.Name}` requires")
+                    this.Fail(
+                        m,
+                        $"cannot prove `{source requirement.Range}`, which `{contract.Name}` requires{this.Example(known, condition)}"
+                    )
 
                 this.Know({ state with Facts = known.Facts }, condition))
 
@@ -496,6 +622,9 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
 
             let state, formula = this.Holds(checking, state, condition)
             this.Know(state, formula), this.Fresh ty
+        | "invariant", [ condition ] when isContractLibrary v ->
+            checked' ()
+            this.Eval(checking, state, condition)
         | "check", [ condition ] when isContractLibrary v ->
             checked' ()
             let state, formula = this.Holds(checking, state, condition)
@@ -510,7 +639,7 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
                     this.Holds(checking, this.Set(state, parameter, value), condition)
 
                 if checking && not (this.Proves(state, formula)) then
-                    this.Fail(m, $"cannot prove the promise `{source condition.Range}`")
+                    this.Fail(m, $"cannot prove the promise `{source condition.Range}`{this.Example(state, formula)}")
 
                 this.Know(state, formula), value
             | None ->
@@ -737,22 +866,51 @@ type private Checker(g: TcGlobals, contracts: Dictionary<string, Contract>, defi
             let state, values = this.Each(checking, state, arguments)
             let fields = tcref.TrueInstanceFieldsAsList
 
-            if fields.Length = values.Length then
-                made
-                    state
-                    [
-                        for field, value in List.zip fields values do
-                            if not field.IsMutable then
-                                field.LogicalName, value
-                    ]
+            let state, value =
+                if fields.Length = values.Length then
+                    made
+                        state
+                        [
+                            for field, value in List.zip fields values do
+                                if not field.IsMutable then
+                                    field.LogicalName, value
+                        ]
+                else
+                    made state []
+
+            if invariants.ContainsKey(fullName tcref) then
+                let state =
+                    (state, this.Promised(tcref, value))
+                    ||> List.fold (fun state (condition, definitions, formula) ->
+                        let state =
+                            { state with
+                                Facts = definitions @ state.Facts
+                            }
+
+                        if checking && not (this.Proves(state, formula)) then
+                            this.Fail(
+                                whole.Range,
+                                $"cannot prove `{source condition.Range}`, which every `{tcref.DisplayName}` promises{this.Example(state, formula)}"
+                            )
+
+                        this.Know(state, formula))
+
+                state, value
             else
-                made state []
+                state, value
         | TOp.TupleFieldGet(_, i), [ tuple ] ->
             let state, value = this.Eval(checking, state, tuple)
             state, this.Member(value, string i, ty)
         | TOp.ValFieldGet field, [ target ] when not field.RecdField.IsMutable ->
             let state, value = this.Eval(checking, state, target)
             state, this.Member(value, field.FieldName, ty)
+        // a union cannot change either: two reads of a case's field are one value
+        | TOp.UnionCaseProof _, [ union ] -> this.Eval(checking, state, union)
+        // the address of a struct that cannot change stands for the struct (reading a mutable one is anything)
+        | TOp.LValueOp(LAddrOf _, vref), [] -> this.Read(state, vref)
+        | TOp.UnionCaseFieldGet(case, i), [ union ] ->
+            let state, value = this.Eval(checking, state, union)
+            state, this.Member(value, $"{case.CaseName}.{i}", ty)
         | TOp.IntegerForLoop(_, _, style), [ start; finish; body ] ->
             match strip start, strip finish, lambda body with
             | Expr.Lambda(_, _, _, _, first, _, _), Expr.Lambda(_, _, _, _, last, _, _), Some(index, body) ->
@@ -828,6 +986,21 @@ let verify (g: TcGlobals) (accesses: bool) (files: CheckedImplFile list) : (rang
                 leading.Add(place m) |> ignore
         | None -> ()
 
+    let invariants = Invariants()
+    let refused = ResizeArray<range * string>()
+
+    for v, body in bindings do
+        match invariantOf v body with
+        | Some(Ok(tcref, self, condition)) ->
+            let name = fullName tcref
+
+            if not (invariants.ContainsKey name) then
+                invariants[name] <- ResizeArray()
+
+            invariants[name].Add((self, condition))
+        | Some(Error message) -> refused.Add((v.Range, message))
+        | None -> ()
+
     let definitions = Dictionary<string, Expr>()
 
     for v, body in definitionsOf do
@@ -842,13 +1015,14 @@ let verify (g: TcGlobals) (accesses: bool) (files: CheckedImplFile list) : (rang
     let relevant (v: Val) =
         contracted v || (accesses && isCore v && isAccess (entityOf v) v.LogicalName)
 
-    let checker = Checker(g, contracts, definitions, leading)
+    let checker = Checker(g, contracts, invariants, definitions, leading)
 
     let unchecked' =
         [
             for _, body in definitionsOf do
                 match references relevant body with
-                | [] -> ()
+                // a record is made without naming anything: with invariants, every definition is walked
+                | [] when invariants.Count = 0 -> ()
                 | found ->
                     checker.Definition body
 
@@ -866,7 +1040,7 @@ let verify (g: TcGlobals) (accesses: bool) (files: CheckedImplFile list) : (rang
     if not accesses then
         checker.Inside.Clear()
 
-    (List.ofSeq checker.Failures @ unchecked')
+    (List.ofSeq refused @ List.ofSeq checker.Failures @ unchecked')
     |> List.distinctBy (fun (m, message) -> place m, message)
     |> List.sortBy (fun (m, _) -> m.FileName, m.StartLine, m.StartColumn),
     checker.Inside

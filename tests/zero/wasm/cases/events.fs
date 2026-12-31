@@ -1,3 +1,4 @@
+// native: explains Event.Handlers -> List.Cons(0) -> tuple(1) -> closure.c0 -> Event
 // What F# publishes as events: handlers added and removed, and the functions of Event and Observable.
 type Watched() =
     let changed = Event<string>()

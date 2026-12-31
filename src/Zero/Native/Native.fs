@@ -19,10 +19,18 @@ let private clang (arguments: string list) =
         eprintfn "fsz: a native build needs clang"
         1
 
-/// writes `output` and, next to it, the IR it was made from
-let build (output: string) (growsOnly: Collections.Generic.HashSet<int>) (wmod: WasmGc.Core.AST.WModule) : int =
+/// writes `output` and, next to it, the IR it was made from; `explain` says what the program pays for at run time
+let build (output: string) (explain: bool) (growsOnly: Collections.Generic.HashSet<int>) (wmod: WasmGc.Core.AST.WModule) : int =
     let runtime = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "native", "runtime.ll"))
-    let ir, missing = Llvm.emit runtime growsOnly wmod
+    let { Llvm.Ir = ir; Llvm.Missing = missing; Llvm.Cycles = cycles } = Llvm.emit runtime growsOnly wmod
+
+    if explain then
+        if cycles.IsEmpty then
+            printfn "cycle collector: none, no value of this program can reach itself"
+        else
+            printfn "cycle collector: watches what can reach itself, one way round each:"
+            cycles |> List.iter (printfn "  %s")
+
     let source = output + ".ll"
 
     // `FSZ_RC_CHECK`: every cell comes from `malloc` and goes back to it, so that a memory checker (valgrind) sees a

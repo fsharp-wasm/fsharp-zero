@@ -53,8 +53,31 @@ let private unproven (e: WExpr) =
     | WExpr.Call(Contracts.InBounds, [ index ], _) -> index, true
     | _ -> e, false
 
-type private Heap(types: WTypeDeclEntry list, managed: WType -> bool) =
+type private Heap(types: WTypeDeclEntry list, managed: WType -> bool, candidate: bool[]) =
     let defs = [| for t in types -> t.Def |]
+
+    /// can a value of the static type be part of a cycle: its type or one below it is a candidate
+    let below =
+        let can = Array.copy candidate
+
+        for i in 0 .. defs.Length - 1 do
+            if candidate[i] then
+                let mutable parent =
+                    match defs[i] with
+                    | WTypeDef.Struct(_, p) -> p
+                    | _ -> None
+
+                while parent.IsSome do
+                    can[parent.Value] <- true
+
+                    parent <-
+                        match defs[parent.Value] with
+                        | WTypeDef.Struct(_, p) -> p
+                        | _ -> None
+
+        can
+
+    let any = Array.contains true candidate
 
     /// each struct's number and the largest of its subtypes', numbered in depth-first order, so that a type test is a
     /// range test
@@ -93,6 +116,13 @@ type private Heap(types: WTypeDeclEntry list, managed: WType -> bool) =
                 next <- next + 1
                 ids[i] <- (next, next)
             | _ -> ()
+
+    member _.Cyclic(ty: WType) =
+        match ty with
+        | WType.Ref(i, _) -> below[i]
+        | WType.EqRef
+        | WType.AnyRef -> any
+        | _ -> false
 
     member _.Def i = defs[i]
     member _.Id i = ids[i]
@@ -162,40 +192,97 @@ type private Heap(types: WTypeDeclEntry list, managed: WType -> bool) =
             (structs |> List.filter (fun i -> this.Fields i |> List.exists this.Managed))
             @ (arrays |> List.filter (fun i -> this.Managed(this.Element i)))
 
-        dispatch "fs_children" "void" holding
-
-        for i in holding do
-            line $"t{i}:"
-
+        /// each counted reference an object of type `i` holds that `wanted` picks: `use` says what is done with it
+        let references (i: int) (label: string) (wanted: WType -> bool) (act: WType -> string -> unit) =
             match defs[i] with
             | WTypeDef.Struct _ ->
                 for field, ty in List.indexed (this.Fields i) do
-                    if this.Managed ty then
+                    if this.Managed ty && wanted ty then
                         line $"  %%a{i}.{field} = getelementptr %%t{i}, ptr %%p, i32 0, i32 {field + 2}"
                         line $"  %%c{i}.{field} = load ptr, ptr %%a{i}.{field}"
-                        line $"  call fastcc void @rc_child(ptr %%c{i}.{field})"
+                        act ty $"%%c{i}.{field}"
 
                 line "  ret void"
+            | _ when not (wanted (this.Element i)) -> line "  ret void"
             | _ ->
                 line $"  %%n{i}.at = getelementptr i8, ptr %%p, i64 8"
                 line $"  %%n{i} = load i64, ptr %%n{i}.at"
                 line $"  br label %%loop{i}"
                 line $"loop{i}:"
-                line $"  %%k{i} = phi i64 [ 0, %%t{i} ], [ %%j{i}, %%each{i} ]"
+                line $"  %%k{i} = phi i64 [ 0, %%{label}{i} ], [ %%j{i}, %%each{i} ]"
                 line $"  %%more{i} = icmp ult i64 %%k{i}, %%n{i}"
                 line $"  br i1 %%more{i}, label %%each{i}, label %%end{i}"
                 line $"each{i}:"
                 line $"  %%a{i} = getelementptr %%t{i}, ptr %%p, i32 0, i32 3, i64 %%k{i}"
                 line $"  %%c{i} = load ptr, ptr %%a{i}"
-                line $"  call fastcc void @rc_child(ptr %%c{i})"
+                act (this.Element i) $"%%c{i}"
                 line $"  %%j{i} = add i64 %%k{i}, 1"
                 line $"  br label %%loop{i}"
                 line $"end{i}:"
                 line "  ret void"
 
-        line "other:"
-        line "  ret void"
-        line "}"
+        let walk (cases: int list) (wanted: WType -> bool) (act: WType -> string -> unit) =
+            for i in cases do
+                line $"t{i}:"
+                references i "t" wanted act
+
+            line "other:"
+            line "  ret void"
+            line "}"
+
+        dispatch "fs_children" "void" holding
+
+        walk holding (fun _ -> true) (fun ty child ->
+            let drop = if this.Cyclic ty then "rc_child_cyclic" else "rc_child"
+            line $"  call fastcc void @{drop}(ptr {child})")
+
+        // the collector sees candidates only, by what they are and not by what the field says: an `obj` or a base
+        // class may hold either kind, and what is not watched is counted as ever
+        let watched = holding |> List.filter (fun i -> candidate[i])
+        line "define internal fastcc i1 @fs_watched(ptr %p) {"
+        line "  %at = getelementptr i8, ptr %p, i64 4"
+        line "  %id = load i32, ptr %at"
+        line "  switch i32 %id, label %no ["
+
+        for i in watched do
+            line $"    i32 {fst ids[i]}, label %%yes"
+
+        line "  ]"
+        line "yes:\n  ret i1 true\nno:\n  ret i1 false\n}"
+        line "define internal fastcc void @fs_visit(ptr %p, i32 %mode) {"
+        line "  %at = getelementptr i8, ptr %p, i64 4"
+        line "  %id = load i32, ptr %at"
+        line "  switch i32 %id, label %other ["
+
+        for i in watched do
+            line $"    i32 {fst ids[i]}, label %%t{i}"
+
+        line "  ]"
+        walk watched this.Cyclic (fun _ child -> line $"  call fastcc void @cyc_edge(ptr {child}, i32 %%mode)")
+
+        // what a piece of garbage holds: the trial has counted what is watched, the rest is let go now
+        dispatch "fs_release_garbage" "void" watched
+
+        walk watched (fun _ -> true) (fun ty child ->
+            if this.Cyclic ty then
+                line $"  call fastcc void @cyc_edge(ptr {child}, i32 4)"
+            else
+                line $"  call fastcc void @rc_child(ptr {child})")
+
+        // collections happen where an object is asked for, and only a program with candidates has any
+        line "define internal void @fs_safepoint() alwaysinline {"
+
+        if any then
+            line "  %count = load i64, ptr getelementptr (%vec, ptr @cyc.roots, i32 0, i32 1)"
+            line "  %limit = load i64, ptr @cyc.threshold"
+            line "  %due = icmp uge i64 %count, %limit"
+            line "  br i1 %due, label %collect, label %done"
+            line "collect:"
+            line "  call fastcc void @cyc_collect()"
+            line "  br label %done"
+            line "done:"
+
+        line "  ret void\n}"
 
         dispatch "fs_size" "i64" (structs @ arrays)
 
@@ -240,7 +327,7 @@ type private Body(m: Module, fn: WFuncDecl) =
 
     let slots = Dictionary<string, string * WType>()
     /// the slots that own what they hold
-    let owned = ResizeArray<string>()
+    let owned = ResizeArray<string * WType>()
     let mutables = Ownership.mutables fn.Body
 
     let lends (name: string) =
@@ -315,7 +402,7 @@ type private Body(m: Module, fn: WFuncDecl) =
         slots[name] <- (slot, ty)
 
         if heap.Managed ty && not (borrowed.Contains name) then
-            owned.Add slot
+            owned.Add(slot, ty)
 
         slot, ty
 
@@ -323,7 +410,8 @@ type private Body(m: Module, fn: WFuncDecl) =
 
     member private this.Drop(value: string, ty: WType) =
         if value <> "" && heap.Managed ty then
-            this.Line $"call void @rc_drop(ptr {value})"
+            let drop = if heap.Cyclic ty then "rc_drop_cyclic" else "rc_drop"
+            this.Line $"call void @{drop}(ptr {value})"
 
     member private this.Dup(value: string) = this.Line $"call void @rc_dup(ptr {value})"
 
@@ -708,8 +796,13 @@ type private Body(m: Module, fn: WFuncDecl) =
             if heap.Managed ty then
                 this.Dup value
 
-        let less = this.Value $"sub i32 {count}, 1"
-        this.Line $"store i32 {less}, ptr {p}"
+        // another holds it, or the collector watches it, which its count says too
+        if heap.Cyclic(WType.Ref(index, true)) then
+            this.Line $"call void @rc_drop_cyclic(ptr {p})"
+        else
+            let less = this.Value $"sub i32 {count}, 1"
+            this.Line $"store i32 {less}, ptr {p}"
+
         this.Goto on
         this.Place on
 
@@ -1403,9 +1496,10 @@ type private Body(m: Module, fn: WFuncDecl) =
         let drops () =
             let text = StringBuilder()
 
-            for slot in owned do
+            for slot, ty in owned do
                 let v = "%" + this.Fresh "d"
-                text.Append($"  {v} = load ptr, ptr {slot}\n  call void @rc_drop(ptr {v})\n") |> ignore
+                let drop = if heap.Cyclic ty then "rc_drop_cyclic" else "rc_drop"
+                text.Append($"  {v} = load ptr, ptr {slot}\n  call void @{drop}(ptr {v})\n") |> ignore
 
             for size, slot in tokens do
                 let v = "%" + this.Fresh "d"
@@ -1472,9 +1566,17 @@ let private throwing (functions: WFuncDecl list) : HashSet<string> =
 
     found
 
-/// the LLVM IR of the module, which together with `runtime` is the whole program; and the calls of the host that the
-/// program has and the native runtime does not
-let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : string * string list =
+type Emitted =
+    {
+        /// the LLVM IR of the module, which together with the runtime is the whole program
+        Ir: string
+        /// the calls of the host that the program has and the native runtime does not
+        Missing: string list
+        /// why the program has a cycle collector, if it has one (`Cycles.Analysis`)
+        Cycles: string list
+    }
+
+let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : Emitted =
 
     let constant (e: WExpr) =
         match e with
@@ -1512,7 +1614,8 @@ let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : string * 
         ]
 
     let shapes = Borrow.Shapes(wmod.Types, growsOnly, functions)
-    let heap = Heap(wmod.Types, shapes.Managed)
+    let cycles = Cycles.analyse wmod.Types (fun (index, field) -> shapes.Keeps(index, field))
+    let heap = Heap(wmod.Types, shapes.Managed, cycles.Candidate)
 
     let m =
         {
@@ -1550,7 +1653,8 @@ let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : string * 
         if heap.Managed g.Type then
             line $"  %%g{i} = load ptr, ptr {glob g.Name}"
             line $"  store ptr null, ptr {glob g.Name}"
-            line $"  call void @rc_drop(ptr %%g{i})"
+            let drop = if heap.Cyclic g.Type then "rc_drop_cyclic" else "rc_drop"
+            line $"  call void @{drop}(ptr %%g{i})"
 
     line "  ret void\n}"
     line $"define internal void @fs_init_globals() {{\n  call tailcc void {func initialise.Name}()\n  ret void\n}}"
@@ -1572,4 +1676,6 @@ let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : string * 
         with error ->
             failwith $"in {f.Name}: {error.Message}"
 
-    text.ToString(), missing
+    { Ir = text.ToString()
+      Missing = missing
+      Cycles = cycles.Reasons }

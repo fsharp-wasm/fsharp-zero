@@ -121,8 +121,67 @@ let rec private contradictory (terms: Linear list) : bool =
                 ]
             )
 
-/// every way the formulas, each as it is or negated, could hold is contradictory
-let private unsatisfiable (formulas: (Formula * bool) list) : bool =
+/// Integers that satisfy all of `terms <= 0`: the variables are eliminated as above and then chosen in the opposite
+/// order, each between the bounds the ones after it leave, as close to zero as they allow.  None where there are none,
+/// or where this way of choosing does not find them
+let rec private model (terms: Linear list) : Map<int, int64> option =
+    let ground, terms = terms |> List.partition (fun t -> t.Terms.IsEmpty)
+
+    if ground |> List.exists (fun t -> t.Constant > 0L) then
+        None
+    else
+        match terms with
+        | [] -> Some Map.empty
+        | first :: _ ->
+            let name = first.Terms |> Map.toSeq |> Seq.head |> fst
+
+            let coefficient (t: Linear) =
+                Map.tryFind name t.Terms |> Option.defaultValue 0L
+
+            let above = terms |> List.filter (fun t -> coefficient t > 0L)
+            let below = terms |> List.filter (fun t -> coefficient t < 0L)
+            let others = terms |> List.filter (fun t -> coefficient t = 0L)
+
+            if others.Length + above.Length * below.Length > inequalities then
+                None
+            else
+                let combined =
+                    [
+                        for a in above do
+                            for b in below -> tighten (add (scale -(coefficient b) a) (scale (coefficient a) b))
+                    ]
+
+                model (others @ combined)
+                |> Option.bind (fun chosen ->
+                    // what only the dropped inequalities name is free: they hold by the choice of `name`
+                    let chosen =
+                        (chosen, above @ below)
+                        ||> List.fold (fun chosen t ->
+                            (chosen, t.Terms)
+                            ||> Map.fold (fun chosen other _ ->
+                                if other = name || chosen.ContainsKey other then chosen else chosen.Add(other, 0L)))
+
+                    let rest (t: Linear) =
+                        t.Terms
+                        |> Map.fold (fun sum other c -> if other = name then sum else sum + c * chosen[other]) t.Constant
+
+                    let floorDiv (a: int64) (b: int64) =
+                        if a % b <> 0L && (a < 0L) <> (b < 0L) then a / b - 1L else a / b
+
+                    let upper =
+                        (Int64.MaxValue, above) ||> List.fold (fun u t -> min u (floorDiv (-(rest t)) (coefficient t)))
+
+                    let lower =
+                        (Int64.MinValue, below)
+                        ||> List.fold (fun l t -> max l (-(floorDiv (-(rest t)) (-(coefficient t)))))
+
+                    if lower > upper then
+                        None
+                    else
+                        Some(chosen.Add(name, max lower (min 0L upper))))
+
+/// whether `leaf` holds of the inequalities of every way the formulas, each as it is or negated, could hold
+let private everyCase (leaf: Linear list -> bool) (formulas: (Formula * bool) list) : bool =
     let mutable budget = cases
 
     /// `pending` in conjunction with `terms`; the splits wait until every inequality is known
@@ -148,11 +207,11 @@ let private unsatisfiable (formulas: (Formula * bool) list) : bool =
             || parts |> List.forall (fun part -> search [ part, negated ] others terms)
         | [], [] ->
             budget <- budget - 1
-            budget >= 0 && contradictory terms
+            budget >= 0 && leaf terms
 
     search formulas [] []
 
-let rec private variables (formula: Formula) : int list =
+let rec variables (formula: Formula) : int list =
     match formula with
     | Holds term -> [ for KeyValue(name, _) in term.Terms -> name ]
     | Not inner -> variables inner
@@ -180,6 +239,23 @@ let private relevant (facts: Formula list) (goal: Formula) =
 /// whether `goal` follows from `facts`
 let proves (facts: Formula list) (goal: Formula) : bool =
     try
-        unsatisfiable ((goal, true) :: [ for f in relevant facts goal -> f, false ])
+        everyCase contradictory ((goal, true) :: [ for f in relevant facts goal -> f, false ])
     with :? OverflowException ->
         false
+
+/// values the facts allow and the goal does not hold for, where some are found: what a failed proof can show
+let counterexample (facts: Formula list) (goal: Formula) : Map<int, int64> option =
+    let mutable found = None
+
+    try
+        everyCase
+            (fun terms ->
+                found <- model terms
+                // a case with values ends the search; one without goes on with the next
+                found.IsNone)
+            ((goal, true) :: [ for f in relevant facts goal -> f, false ])
+        |> ignore
+
+        found
+    with :? OverflowException ->
+        None

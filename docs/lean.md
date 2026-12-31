@@ -124,7 +124,7 @@ The three are ordinary functions: any F# compiler type-checks them and tests the
 where it is written, and fail otherwise:
 
 ```
-contract-off-by-one.fs(29,30): error: cannot prove `0 <= i && i < items.Length`, which `get` requires
+contract-off-by-one.fs(29,30): error: cannot prove `0 <= i && i < items.Length`, which `get` requires; what is known allows i = 0, items.Length = 0
 ```
 
 - **Known** at a point: the conditions of the branches taken to it (`if`, `match` on constants, what a raising branch has ruled out), the definitions of values, the requirements of the function around it, the promises of what was called,
@@ -139,11 +139,45 @@ contract-off-by-one.fs(29,30): error: cannot prove `0 <= i && i < items.Length`,
 
 Tests: `tests/zero/wasm/cases/contracts.fs` (proven, and the same output as .NET), `tests/zero/wasm/rejected/contract-*.fs` (off by one, the overflow of a sum, a mutable index, a broken promise, a function passed on, an override).
 
+### A failed proof shows values (2026-12-31)
+
+The message ends with values that everything known allows and the condition does not hold for: the elimination that found no contradiction is run backwards, taking for each variable the value nearest to 0.
+It names what the program names (values, their fields and lengths, at most 8). They are what the **prover knows**, not a run of the program: a value the facts do not restrict may never occur, and the answer
+is then to say what restricts it (`requires`, a condition, `check`).
+
+### Invariants of records (2026-12-31)
+
+A record can say what all its values satisfy. It stays F#: a property whose body calls `invariant`.
+
+```fsharp
+namespace FSharp.Zero
+
+module Contracts =
+    let invariant (condition: bool) = condition
+...
+type Cursor =
+    { Items: int[]
+      At: int }
+
+    member this.Invariant = invariant (0 <= this.At && this.At < this.Items.Length)
+```
+
+- **Every construction proves it**, `{ c with At = c.At + 1 }` included. There is no other way to make a record, so there is no unchecked path through F# code.
+- **Every value is assumed to have it**: a parameter, a field, an element, a result. `c.Items[c.At]` needs no test and no `requires`.
+- **Only immutable records of the heap**: a `mutable` field or a struct record (whose default is all zeros) could break it, and is rejected.
+- Under .NET the property is an ordinary `bool` that nothing reads. Unions and struct records have no invariants yet.
+
+```
+cannot prove `0 <= this.At && this.At < this.Items.Length`, which every `Cursor` promises; what is known allows ...
+```
+
+Tests: `cases/invariants.fs` (the same output as .NET), `rejected/invariant-construction.fs`, `rejected/invariant-mutable.fs`.
+
 In a `.fsz` file the same is written in the signature, `(i: int when 0 <= i)`, and nothing of it runs: [language.md](language.md).
 
 ## Next, in this order
 
-1. **Indexed types**: the length as part of the type (`Vector<n>`), and contracts on data (a record whose fields satisfy a condition).
+1. **Indexed types**: the length as part of the type (`Vector<n>`), and conditions on unions; `.fsz` syntax for the invariant of a record.
 2. **Dependent functions** with proofs that are erased. This is not an extension of F#'s inference: a small kernel checks an elaborated core for the dependent fragment, and what it accepts is erased
    to the ordinary typed tree. F# code is inferred as today.
 3. **Type classes** by dictionary passing, and a stronger **do-notation**.
