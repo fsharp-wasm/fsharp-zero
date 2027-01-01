@@ -10,5 +10,5 @@ let main _ =
         items <- items |> List.map (fun x -> (x + round) % 1000003) |> List.filter (fun x -> x >= 0) |> List.rev
         total <- (total + List.head items) % 1000003
 
-    printfn "%d %d" total (List.fold (fun a x -> (a + x) % 1000003) 0 items)
+    System.Console.WriteLine(string total + " " + string (List.fold (fun a x -> (a + x) % 1000003) 0 items))
     0

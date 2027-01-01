@@ -1,0 +1,44 @@
+{
+  "cycles": {
+    "allocated": 15003069,
+    "live": 0,
+    "reused": 2,
+    "walked": 15006000
+  },
+  "lists": {
+    "allocated": 101272,
+    "live": 0,
+    "reused": 90000002,
+    "walked": 0
+  },
+  "rbtree": {
+    "allocated": 41739838,
+    "live": 0,
+    "reused": 1000002,
+    "walked": 0
+  },
+  "records": {
+    "allocated": 10100064,
+    "live": 0,
+    "reused": 2,
+    "walked": 0
+  },
+  "server": {
+    "allocated": 27875295,
+    "live": 0,
+    "reused": 200002,
+    "walked": 0
+  },
+  "strings": {
+    "allocated": 12802187,
+    "live": 0,
+    "reused": 800042,
+    "walked": 0
+  },
+  "trees": {
+    "allocated": 301291064,
+    "live": 0,
+    "reused": 2,
+    "walked": 0
+  }
+}

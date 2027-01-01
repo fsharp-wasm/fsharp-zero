@@ -1,66 +1,166 @@
 #!/usr/bin/env python3
-"""The memory baseline: every program of this folder under .NET, as a native program of fsz and as WebAssembly GC.
+"""The memory benchmarks: each folder here is one load, written in F#, Rust, Go and OCaml with the same data structures,
+so that what is compared is the memory management and not a library.
 
-    tests/zero/bench/run.py [name]...      needs ./build/build.sh -c Release once, clang, Node 22+, Wasmtime if on PATH
+    tests/zero/bench/run.py [load]...            a Markdown table: best wall time of FSZ_BENCH_RUNS (5) runs, peak memory
+    tests/zero/bench/run.py --gate [load]...     the native programs of fsz allocate, reuse and walk as recorded in stats.json
+    tests/zero/bench/run.py --update [load]...   records what they do now
 
-Prints a Markdown table: the best wall time of `FSZ_BENCH_RUNS` (5) runs and the largest peak resident set. The outputs
-of all ways of running a program must agree, or the run fails.
+F# runs under .NET (JIT and Native AOT), as a native program of fsz and as WebAssembly GC.  Needs
+`./build/build.sh -c Release` once and clang; what else is not installed (rustc, go, ocamlopt, node, wasmtime) is left
+out.  All ways of running a load must print the same, or the run fails.  `server` also reports how long its requests
+took: the 99.9th percentile and the longest, which is what a pause looks like.
 """
-import os, shutil, subprocess, sys, tempfile, time
+import json, os, re, shutil, subprocess, sys, tempfile, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-DOTNET = os.environ.get("DOTNET", "dotnet")
-FSZ = ROOT / "src/Zero/bin/Release/net10.0/fsz.dll"
+DOTNET = os.environ.get("DOTNET") or shutil.which("dotnet") or "dotnet"
+FSZ = [DOTNET, ROOT / "src/Zero/bin/Release/net10.0/fsz.dll"]
 RUNS = int(os.environ.get("FSZ_BENCH_RUNS", "5"))
+STATS = HERE / "stats.json"
 PROJECT = """<Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework></PropertyGroup>
-  <ItemGroup><Compile Include="{source}" /></ItemGroup>
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup><Compile Include="main.fs" /></ItemGroup>
 </Project>
 """
 
 
-def build(*command):
-    done = subprocess.run([DOTNET, *map(str, command)], capture_output=True, text=True)
+def call(*command, cwd=None):
+    done = subprocess.run(list(map(str, command)), capture_output=True, text=True, cwd=cwd)
     if done.returncode:
-        sys.exit(done.stdout + done.stderr)
+        sys.exit(f"{' '.join(map(str, command))}\n{done.stdout}{done.stderr}")
+
+
+def fsharp(out):
+    (out / "main.fsproj").write_text(PROJECT)
+    call(DOTNET, "build", out / "main.fsproj", "-c", "Release", "-v", "q", "-o", out / "jit")
+    return [DOTNET, out / "jit" / "main.dll"]
+
+
+def aot(out):
+    call(DOTNET, "publish", out / "main.fsproj", "-c", "Release", "-r", "linux-x64", "-p:PublishAot=true", "-v", "q",
+         "-o", out / "aot")
+    return [out / "aot" / "main"]
+
+
+def native(out):
+    call(*FSZ, "build", "--native", out / "main.fs", "-o", out / "fsz")
+    return [out / "fsz"]
+
+
+def wasm(out):
+    call(*FSZ, "build", out / "main.fs", "-o", out / "app.wasm")
+    return [*FSZ, "run", out / "app.wasm"]
+
+
+def rust(out):
+    call("rustc", "-C", "opt-level=3", "-C", "codegen-units=1", "--edition", "2024", "-A", "warnings", out / "main.rs",
+         "-o", out / "rust")
+    return [out / "rust"]
+
+
+def go(out):
+    call("go", "build", "-o", out / "go", out / "main.go")
+    return [out / "go"]
+
+
+def ocaml(out):
+    call("ocamlopt", "-O3", "-I", "+unix", "unix.cmxa", "main.ml", "-o", "ocaml", cwd=out)
+    return [out / "ocaml"]
+
+
+# name in the table, what it needs on PATH, how it is built, its environment
+WAYS = [
+    (".NET 10 JIT", None, fsharp, {}),
+    (".NET 10 AOT", "clang", aot, {}),
+    ("fsz native", "clang", native, {}),
+    ("fsz WasmGC, node", "node", wasm, {"FSZ_ENGINE": "node"}),
+    ("fsz WasmGC, wasmtime", "wasmtime", wasm, {"FSZ_ENGINE": "wasmtime"}),
+    ("Rust", "rustc", rust, {}),
+    ("Go", "go", go, {}),
+    ("OCaml", "ocamlopt", ocaml, {}),
+]
 
 
 def measure(command, env):
-    start = time.perf_counter()
-    child = subprocess.Popen(list(map(str, command)), env={**os.environ, **env}, stdout=subprocess.PIPE)
-    out = child.stdout.read()
-    _, status, usage = os.wait4(child.pid, 0)
-    if status:
-        sys.exit(f"{command}: exit {os.waitstatus_to_exitcode(status)}")
-    return time.perf_counter() - start, usage.ru_maxrss // 1024, out
+    """wall seconds, peak resident MB, stdout, stderr"""
+    with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+        start = time.perf_counter()
+        child = subprocess.Popen(list(map(str, command)), env={**os.environ, **env}, stdout=out, stderr=err)
+        _, status, usage = os.wait4(child.pid, 0)
+        wall = time.perf_counter() - start
+        out.seek(0), err.seek(0)
+        if status:
+            sys.exit(f"{command}: exit {os.waitstatus_to_exitcode(status)}\n{err.read().decode()}")
+        return wall, usage.ru_maxrss // 1024, out.read(), err.read().decode()
 
 
-def ways(source, out):
-    """how to run the program, after building it"""
-    name = source.stem
-    (out / f"{name}.fsproj").write_text(PROJECT.format(source=source))
-    build("build", out / f"{name}.fsproj", "-c", "Release", "-v", "q", "-o", out / "net")
-    build(FSZ, "build", "--native", source, "-o", out / "native")
-    build(FSZ, "build", source, "-o", out / "app.wasm")
-    yield ".NET 10 (JIT)", [DOTNET, out / "net" / f"{name}.dll"], {}
-    yield "fsz native", [out / "native"], {}
-    for engine in ["node", "wasmtime"]:
-        if shutil.which(engine):
-            yield f"fsz WasmGC, {engine}", [DOTNET, FSZ, "run", out / "app.wasm"], {"FSZ_ENGINE": engine}
+def copied(load, temp):
+    for source in load.glob("main.*"):
+        shutil.copy(source, temp)
+    return Path(temp)
 
 
-build("build", ROOT / "src/Zero/fsz.fsproj", "-c", "Release", "-v", "q")
-print("| program | run as | wall | peak memory |\n| --- | --- | ---: | ---: |")
-for source in sorted(HERE.glob("*.fs")):
-    if sys.argv[1:] and source.stem not in sys.argv[1:]:
-        continue
+def table(loads):
+    print("| load | run as | wall | peak memory | requests: p99.9 / longest |\n| --- | --- | ---: | ---: | ---: |")
+    for load in loads:
+        with tempfile.TemporaryDirectory() as temp:
+            out, expected = copied(load, temp), None
+            for label, needs, build, env in WAYS:
+                if needs and not shutil.which(needs):
+                    continue
+                command = build(out)
+                runs = [measure(command, env) for _ in range(RUNS)]
+                expected = expected or runs[0][2]
+                if any(r[2] != expected for r in runs):
+                    sys.exit(f"{load.name}, {label}: another output than {WAYS[0][0]}")
+                # the latencies of the run with the shortest longest request: the machine's own hiccups are left out
+                latencies = [tuple(map(int, m.groups())) for r in runs if (m := re.search(r"latency (\d+) (\d+)", r[3]))]
+                pause = "{} / {} µs".format(*min(latencies, key=lambda l: l[1])) if latencies else ""
+                print(f"| `{load.name}` | {label} | {min(r[0] for r in runs):.2f} s | {max(r[1] for r in runs)} MB | {pause} |",
+                      flush=True)
+
+
+def counts(load):
+    """what the native program did with memory, which is the same in every run"""
     with tempfile.TemporaryDirectory() as temp:
-        expected = None
-        for label, command, env in ways(source, Path(temp)):
-            runs = [measure(command, env) for _ in range(RUNS)]
-            expected = expected or runs[0][2]
-            if any(out != expected for _, _, out in runs):
-                sys.exit(f"{source.stem}, {label}: another output than .NET")
-            print(f"| `{source.stem}` | {label} | {min(r[0] for r in runs):.2f} s | {max(r[1] for r in runs)} MB |", flush=True)
+        out = copied(load, temp)
+        err = measure(native(out), {"FSZ_RC_STATS": "1"})[3]
+    found = re.search(r"rc: (\d+) allocated, (\d+) reused, (\d+) freed, (\d+) live", err)
+    walked = re.search(r"cycles: (\d+) walked", err)
+    return {"allocated": int(found[1]), "reused": int(found[2]), "live": int(found[4]),
+            "walked": int(walked[1]) if walked else 0}
+
+
+def gate(loads, update):
+    recorded = json.loads(STATS.read_text()) if STATS.exists() else {}
+    failed = 0
+    for load in loads:
+        now = counts(load)
+        if update:
+            recorded[load.name] = now
+        before = recorded.get(load.name)
+        # a few more cells are the digits of a printed time; a reuse lost or a walk grown is not
+        worse = before is None or now["live"] > 0 or now["allocated"] > before["allocated"] + 16 \
+            or now["reused"] < before["reused"] - 16 or now["walked"] > before["walked"] * 1.05
+        failed += worse
+        print(f"  {'FAIL' if worse else 'ok  '}  {load.name:10} {now}" + (f"  was {before}" if worse else ""))
+    if update:
+        STATS.write_text(json.dumps(recorded, indent=2, sort_keys=True) + "\n")
+    print(f"{len(loads) - failed} passed, {failed} failed")
+    sys.exit(1 if failed else 0)
+
+
+arguments = [a for a in sys.argv[1:] if not a.startswith("--")]
+loads = sorted(d for d in HERE.iterdir() if d.is_dir() and (d / "main.fs").exists() and (not arguments or d.name in arguments))
+call(DOTNET, "build", ROOT / "src/Zero/fsz.fsproj", "-c", "Release", "-v", "q")
+if "--gate" in sys.argv or "--update" in sys.argv:
+    gate(loads, "--update" in sys.argv)
+else:
+    table(loads)
