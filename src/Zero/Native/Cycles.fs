@@ -76,7 +76,7 @@ let private path (edges: Edge list[]) (source: int) (goal: int) : (int * Edge) l
 
 /// the name a type has in the program: without its number, `List`1_op_ColonColon` as `List.Cons`, the values a
 /// function keeps as `closure`
-let private readable (name: string) =
+let readable (name: string) =
     [ @"_\d+$", ""
       "op_ColonColon", "Cons"
       "op_Nil", "Nil"
@@ -85,12 +85,34 @@ let private readable (name: string) =
       "^env$", "closure" ]
     |> List.fold (fun name (pattern: string, by: string) -> Regex.Replace(name, pattern, by)) name
 
+/// `Tree_Node`, a case of a union, as `Tree.Node`
+let typeName (types: WTypeDeclEntry[]) (index: int) =
+    let name = readable types[index].Name
+
+    match types[index].Def with
+    | WTypeDef.Struct(_, Some parent) when name.StartsWith(readable types[parent].Name + "_") ->
+        let union = readable types[parent].Name
+        $"{union}.{name.Substring(union.Length + 1)}"
+    | WTypeDef.Struct _ when name = "closure" -> "closure"
+    | _ -> name
+
+/// a field or an element of it: `Cache.Last`, `Option.Some(0)`, `array[]`
+let fieldName (types: WTypeDeclEntry[]) (index: int) (field: string) =
+    let name = typeName types index
+
+    match field with
+    | "[]" -> $"{name}[]"
+    | field when Regex.IsMatch(field, @"^_\d+$") -> $"{name}({field.Substring 1})"
+    | field -> $"{name}.{field}"
+
 type Analysis =
     {
         /// `Candidate[i]`: a value of exactly the type `i` can be part of a cycle
         Candidate: bool[]
         /// for each group of types that reach each other, one way round: why the program pays for them
         Reasons: string list
+        /// the way round the group of a candidate type
+        Round: int -> string option
     }
 
 /// `keeps` says of a field that nothing writes it once its value is visible
@@ -156,18 +178,21 @@ let analyse (types: WTypeDeclEntry list) (keeps: int * int -> bool) : Analysis =
 
     let cyclic = HashSet<int> [ for i, _ in closing -> component'[i] ]
 
-    let step (from: int, edge: Edge) =
-        let name = readable entries[from].Name
+    let step (from: int, edge: Edge) = fieldName entries from edge.Field
 
-        match edge.Field with
-        | "[]" -> $"{name}[]"
-        | field when Regex.IsMatch(field, @"^_\d+$") -> $"{name}({field.Substring 1})"
-        | field -> $"{name}.{field}"
+    let rounds =
+        [ for i, edge in closing ->
+              let round = (i, edge) :: path within edge.Target i
+              component'[i], String.concat " -> " [ yield! List.map step round; yield typeName entries i ] ]
+
+    let byComponent = dict rounds
 
     {
         Candidate = Array.init count (fun i -> cyclic.Contains component'[i])
-        Reasons =
-            [ for i, edge in closing ->
-                  let round = (i, edge) :: path within edge.Target i
-                  String.concat " -> " [ yield! List.map step round; yield readable entries[i].Name ] ]
+        Reasons = List.map snd rounds
+        Round =
+            fun i ->
+                match byComponent.TryGetValue component'[i] with
+                | true, round -> Some round
+                | _ -> None
     }

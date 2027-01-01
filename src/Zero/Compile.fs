@@ -513,7 +513,9 @@ let private hostCalls =
 
 /// With `survey`, what cannot be compiled is reported and compilation goes on; the module is then not usable.
 /// `computed` holds what a `Start.Evaluate` module wrote; without it `Comptime` values are computed at start
-type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 array, ?trusted: HashSet<string>) as this =
+type Compiler
+    (g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 array, ?trusted: HashSet<string>, ?sites: Sites.Sites)
+    as this =
     let ir = ModuleBuilder()
 
     /// FSharp.Core's Map and Set and the like are the prelude's own types
@@ -3379,6 +3381,11 @@ type Compiler(g: TcGlobals, ?survey: range -> string -> unit, ?computed: int64 a
     // ── expressions ──────────────────────────────────────────────────────────
 
     member this.Expr(env: Env, e: Expr) : WExpr =
+        match sites with
+        | Some sites -> sites.Mark(e.Range, this.Translate(env, e))
+        | None -> this.Translate(env, e)
+
+    member private this.Translate(env: Env, e: Expr) : WExpr =
         match e with
         | Expr.Link r -> this.Expr(env, r.Value)
         | Expr.DebugPoint(_, inner) -> this.Expr(env, inner)

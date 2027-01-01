@@ -318,12 +318,16 @@ type private Module =
         Imports: HashSet<string>
         Functions: Dictionary<string, WFuncDecl>
         Globals: Dictionary<string, WType>
+        /// every cell the code makes, for `--explain`
+        Cells: ResizeArray<Sites.Placed>
     }
 
 type private Body(m: Module, fn: WFuncDecl) =
     let heap = m.Heap
     let code = StringBuilder()
     let slotDeclarations = StringBuilder()
+    /// the site of the allocation that is emitted next
+    let mutable site = ValueNone
     let mutable names = 0
     let mutable terminated = false
 
@@ -693,6 +697,21 @@ type private Body(m: Module, fn: WFuncDecl) =
         this.Line $"store i32 {id}, ptr {at}"
         p
 
+    /// the site of the allocation at hand, which its operands do not have
+    member private _.TakeSite() =
+        let taken = site
+        site <- ValueNone
+        taken
+
+    member private _.Placed(at: int voption, index: int, reused: bool) =
+        m.Cells.Add
+            {
+                Function = fn.Name
+                Site = at
+                Type = index
+                Reused = reused
+            }
+
     /// a cell for the struct type: one that was taken apart and nothing else holds, or a new one
     member private this.Cell(index: int) : string =
         let fresh () =
@@ -826,7 +845,9 @@ type private Body(m: Module, fn: WFuncDecl) =
         this.Value $"getelementptr %%t{index}, ptr {p}, i32 0, i32 {field + 2}"
 
     member private this.Struct(index: int, fields: (WType * bool * (unit -> string)) list) =
+        let at = this.TakeSite()
         let values = this.Operands fields
+        this.Placed(at, index, offers |> Seq.exists (fun (size, _) -> size = m.Shapes.Size index))
         let p = this.Cell index
 
         for field, (ty, value) in List.indexed (List.zip (heap.Fields index) values) do
@@ -1085,6 +1106,9 @@ type private Body(m: Module, fn: WFuncDecl) =
 
                 value
             | _ -> ""
+        | Sites.Site(struct (at, allocation)) ->
+            site <- ValueSome at
+            this.Emit allocation
         | WExpr.Call(Ownership.Move, [ WExpr.LocalGet(name, _) ], _) -> this.Take slots[name]
         | WExpr.GlobalGet(name, _) ->
             let ty = m.Globals[name]
@@ -1163,6 +1187,7 @@ type private Body(m: Module, fn: WFuncDecl) =
             release ()
             ""
         | WExpr.ArrayNew(index, size, init, _) ->
+            this.Placed(this.TakeSite(), index, false)
             let element = heap.Element index
             let values = this.All [ init; size ]
             let value, length = values[0], values[1]
@@ -1183,6 +1208,7 @@ type private Body(m: Module, fn: WFuncDecl) =
             this.Drop(value, element)
             p
         | WExpr.ArrayNewFixed(index, items, _) ->
+            this.Placed(this.TakeSite(), index, false)
             let element = heap.Element index
             let values = this.All items
             let p = this.ArrayOf(index, string items.Length)
@@ -1574,8 +1600,12 @@ type Emitted =
         Ir: string
         /// the calls of the host that the program has and the native runtime does not
         Missing: string list
-        /// why the program has a cycle collector, if it has one (`Cycles.Analysis`)
-        Cycles: string list
+        /// which types the cycle collector watches, and why
+        Cycles: Cycles.Analysis
+        /// what the passes found, and what was made of it
+        Shapes: Borrow.Shapes
+        Lent: Dictionary<string, bool[]>
+        Cells: Sites.Placed list
     }
 
 let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : Emitted =
@@ -1628,6 +1658,7 @@ let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : Emitted =
             Imports = HashSet [ for call, _, _, _ in imports -> call ]
             Functions = Dictionary(dict [ for f in functions -> f.Name, f ])
             Globals = Dictionary(dict [ for g in wmod.Globals -> g.Name, g.Type ])
+            Cells = ResizeArray()
         }
 
     let text = StringBuilder()
@@ -1680,4 +1711,7 @@ let emit (runtime: string) (growsOnly: HashSet<int>) (wmod: WModule) : Emitted =
 
     { Ir = text.ToString()
       Missing = missing
-      Cycles = cycles.Reasons }
+      Cycles = cycles
+      Shapes = shapes
+      Lent = m.Lent
+      Cells = List.ofSeq m.Cells }

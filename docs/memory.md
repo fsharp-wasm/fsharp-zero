@@ -87,6 +87,27 @@ let rec twice list =
 
 It is off by default: if the prover is wrong, a checked program stops, and an unchecked one corrupts its memory. The prover has no independent check yet. Not covered: `s.[i]` on a string through `get_Chars`, casts, division.
 
+## What the build says: `--explain`
+
+`fsz build --native --explain` names every place of the program that makes a cell: where it is in the source, the function, the type and its size, the [rung of the ladder](zero-gc.md#the-ladder) and what keeps it
+from a better one. Places in the base library that the program reaches come after its own. `--explain=json` is the same for tools.
+
+```
+cases/explain.fs:17:20  bump  List.Cons, 24 bytes  rung 5 in place
+    built in the cell of a value taken apart before, when nothing else holds that one; a new cell otherwise
+    not freed without a test: whether it is shared is only known as the program runs
+cases/explain.fs:33:23  main  Option.Some, 16 bytes  rung 6 counted
+    not in place: what is taken apart here has 24 bytes, this has 16
+    not on the stack: stored in `Cache.Last`
+```
+
+- **The cells are the ones the back end emitted**, and the reasons come from the borrowing and reuse it placed them with. The build is the same with and without: each allocating expression is wrapped in a marker
+  that every pass sees through, and the gate compares the LLVM IR of both.
+- **"Does not outlive the function"** follows a value through locals, join points and the parameters a callee is only lent. It is not a proof about what a callee does with a value it takes over: that counts as
+  leaving.
+- **Rung 5 is a promise of the build only under `[<InPlace>]`**: without it, the cell offered may be shared when the program runs, and then the place allocates.
+- Cells without a place in the source (equality, printing and other functions the compiler writes) are shown as `(generated)`; constants made once at the start are counted, not listed.
+
 ## Verified
 
 `ENGINES=native tests/zero/wasm/run.sh tests/zero/wasm/cases/*` compares each program with .NET and counts what is left at its end; with `FSZ_RC_CHECK=1` every cell comes from `malloc` and the program runs under
@@ -113,7 +134,8 @@ In the WebAssembly module a function that calls itself in tail position is a loo
 
 ## Limits
 
-- **A collection stops the program** for as long as it takes to walk what is behind the noted objects. Pause times are not measured.
+- **A collection stops the program** for as long as it takes to walk what is behind the noted objects. Request latencies are measured for one load without cycles ([zero-gc.md](zero-gc.md)); a collection's
+  length is not.
 - **The host**: standard input and output, arguments and the environment are there. Files are not: `fsz build --native` names what is missing.
 - **One thread**; the counts are not atomic.
 - Recursion that is not in tail position is bounded by the native stack.

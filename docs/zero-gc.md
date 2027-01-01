@@ -34,8 +34,8 @@ The attributes are declared by the program, as `[<InPlace>]` is, so the source s
 
 ## What makes it more than a sum of its parts
 
-- **Explain.** `fsz build --native --explain` prints today why a program has a cycle collector. The target is the same for every allocation site: its rung, and **what stops it from being one higher** ("`Some x`
-  escapes into `Cache.Last`"). As text for people and as JSON for tools: a CI job or an AI agent can act on it. A regression from rung 5 to rung 6 becomes a visible diff.
+- **Explain.** [`fsz build --native --explain`](memory.md#what-the-build-says---explain) names every allocation site, its rung, and **what stops it from being one higher** ("`Some x` is stored in
+  `Cache.Last`"), and why a program has a cycle collector. As text for people and as JSON for tools: a CI job or an AI agent can act on it, and a regression from rung 5 to rung 6 is a visible diff.
 - **Demands.** `[<InPlace>]` shows the pattern: an optimisation becomes a promise the build checks, for every target. `[<NoAlloc>]`, `[<Region>]` and `[<Acyclic>]` follow it.
 - **Proven bounds.** The prover that checks [contracts](lean.md) does linear arithmetic over lengths and indices. The same facts can state how much a function allocates (*at most `2 * items.Length + 1` cells*) and have it
   checked, which gives a worst case for embedded and real-time programs. *Open; resource analysis of this kind is known from research (RAML), we know of no general-purpose compiler that offers it.*
@@ -57,25 +57,51 @@ The attributes are declared by the program, as `[<InPlace>]` is, so the source s
 
 ## Where we stand
 
-2026-12-31, 4 cores (Xeon), linux-x64, .NET 10.0.303, Node 22.24.0, Wasmtime 51.0.0, clang 18.1.3; `tests/zero/bench/run.py`, best of 5:
+2027-01-01, 4 cores (Xeon), linux-x64: .NET 10.0.303, Node 22.24.0, Wasmtime 51.0.0, clang 18.1.3, rustc 1.97.0, Go 1.27.5, OCaml 4.14.1; `tests/zero/bench/run.py`, best of 5, all ways of a load print the same.
+Each load is written in F#, Rust, Go and OCaml with the same data structures, so that memory management is compared and not a library. **Koka and Lean 4 are missing**: they were not available where this was measured.
 
-| program | run as | wall | peak memory |
-| --- | --- | ---: | ---: |
-| `lists`: 100 000 elements mapped, filtered, reversed 300 times | .NET 10 (JIT) | 1.76 s | 286 MB |
-| | **fsz native** | **0.42 s** | **14 MB** |
-| | fsz WasmGC, Node | 2.89 s | 156 MB |
-| | fsz WasmGC, Wasmtime | 5.16 s | 33 MB |
-| `trees`: binary trees of depth 21, 301 million cells | .NET 10 (JIT) | 5.54 s | 373 MB |
-| | **fsz native** | **3.46 s** | **99 MB** |
-| | fsz WasmGC, Node | 4.29 s | 535 MB |
-| | fsz WasmGC, Wasmtime | 13.86 s | 273 MB |
+Wall time in seconds (process start included; for the Wasm columns that of `fsz run`):
 
-Two programs are not a proof. `lists` favours reuse (101 273 cells allocated, 90 million built in place); .NET runs with its default settings and includes its start; the Wasm rows include the start of `fsz run`.
+| load | **fsz native** | Rust | Go | OCaml | .NET AOT | .NET JIT | fsz Wasm, Node | fsz Wasm, Wasmtime |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `trees`: binary trees of depth 21, 301 million cells | **3.61** | 9.39 | 5.29 | 4.28 | 5.61 | 5.86 | 4.49 | 14.30 |
+| `lists`: 100 000 elements mapped, filtered, reversed 300 times | **0.42** | 1.04 | 3.49 | 1.75 | 0.66 | 1.74 | 2.98 | 5.19 |
+| `rbtree`: persistent red-black tree, 1 million inserts | **1.92** | 1.87 | 1.91 | 2.10 | 2.50 | 3.04 | 2.12 | 32.91 |
+| `server`: 200 000 requests, a rolling cache | **0.30** | 0.23 | 0.13 | 0.45 | 0.33 | 0.41 | 0.63 | 2.90 |
+| `cycles`: a million doubly linked rings that die at once | **0.33** | 0.09 | 0.07 | 0.03 | 0.14 | 0.17 | 0.10 | 0.67 |
+| `strings`: 800 000 texts built, joined, split | **0.17** | 0.07 | 0.05 | 0.09 | 0.06 | 0.10 | 0.41 | 0.76 |
+| `records`: 100 000 records replaced 100 times | **0.06** | 0.01 | 0.01 | 0.21 | 0.13 | 0.16 | 0.26 | 0.34 |
+
+Peak resident memory in MB (15 MB is the floor of how it is measured):
+
+| load | **fsz native** | Rust | Go | OCaml | .NET AOT | .NET JIT | fsz Wasm, Node | fsz Wasm, Wasmtime |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `trees` | **99** | 194 | 108 | 151 | 343 | 365 | 535 | 273 |
+| `lists` | **15** | 15 | 29 | 21 | 248 | 280 | 156 | 34 |
+| `rbtree` | **135** | 135 | 183 | 164 | 325 | 344 | 242 | 273 |
+| `server` | **47** | 36 | 53 | 100 | 253 | 278 | 299 | 156 |
+| `cycles` | **15** | 15 | 15 | 15 | 245 | 268 | 45 | 33 |
+| `strings` | **15** | 15 | 15 | 15 | 23 | 49 | 130 | 33 |
+| `records` | **15** | 15 | 15 | 19 | 251 | 272 | 87 | 33 |
+
+How long a request of `server` took, in microseconds (99.9th percentile / longest, of the run whose longest was shortest):
+
+| fsz native | Rust | Go | OCaml | .NET AOT | .NET JIT | fsz Wasm, Node | fsz Wasm, Wasmtime |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **134 / 405** | 47 / 1225 | 213 / 1024 | 885 / 15 887 | 149 / 139 514 | 224 / 137 555 | 119 / 26 094 | 234 / 102 687 |
+
+What the numbers say, and what they do not:
+
+- **Ahead** where cells die young or are reused (`trees`, `lists`), **level** with Rust on the persistent tree. Rust's `trees` runs on glibc's `malloc`; with an arena it would be another measurement.
+- **Behind** on `cycles` (3.7 × Rust, which writes weak references by hand where we run a collector), `records` (6 ×: a cell per record, Rust and Go keep them flat; step 9), `strings` (2.4 ×: 12.8 million
+  cells for 800 000 texts, about 16 each) and `server` (1.3 × Rust, 2.3 × Go). The target of 1.2 × Rust is missed on these four.
+- **Pauses**: our longest request is the shortest of all on this load, which has no cycles and drops nothing large. It says nothing about the case step 6 is for. .NET's longest is its first collection, with
+  default settings.
+- One machine, small programs. `run.py --gate` fails when the native programs allocate more, reuse less, walk more or leave a cell (`stats.json`): counts, which repeat exactly, not times.
 
 ## The goal, and how it is judged
 
-"Beats what there was" is a claim that only measurements can make. The comparison to build: the same programs in **Rust, Go, Koka, Lean 4, OCaml** and .NET AOT, beside the two above and more (a map under churn, a
-graph with cycles, strings, an array kernel, a server-like loop with pauses recorded). Targets:
+"Beats what there was" is a claim that only measurements can make. The comparison: the loads above in **Rust, Go, OCaml** and .NET AOT; Koka and Lean 4 are still to be added. Targets:
 
 - **Throughput**: within 1.2 × of Rust on allocation-heavy programs; ahead of the tracing runtimes.
 - **Memory**: peak within 1.5 × of the live data.
@@ -89,8 +115,8 @@ Each step ends with a measurement or a gate, not with a feature list.
 
 | step | what | done when |
 | --- | --- | --- |
-| 1 | The benchmark set, with the other languages; regressions fail a gate | table above extended, numbers in the tree |
-| 2 | `--explain` for every allocation site, text and JSON | each cell of the two programs has a rung and a reason |
+| 1 | The benchmark set, with the other languages; regressions fail a gate | table above extended, numbers in the tree. **Done 2027-01-01** but for Koka and Lean 4 |
+| 2 | `--explain` for every allocation site, text and JSON | each cell of the two programs has a rung and a reason. **Done 2027-01-01** |
 | 3 | Rungs 0 and 1: unboxed records, tuples, options; static values | allocations of the cases fall; same output |
 | 4 | Reuse across calls (reuse tokens), `{ r with }`, the other list, `Seq` and `Map` functions | `[<InPlace>]` holds through a call |
 | 5 | Escape analysis: stack, then regions; the `arena` profile | `trees` without a free per node |

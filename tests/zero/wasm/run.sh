@@ -84,8 +84,8 @@ $(head -3 "$out/$name.fsz")"
         expected=$?
         for engine in "${engines[@]}"; do
             if [ "$engine" = native ]; then
-                if ! "$dotnet" "$fsz" build --native --explain "${options[@]}" "${sources[@]}" -o "$out/$name.exe" >"$out/$name.explain" 2>"$out/$name.native.err"; then
-                    problem="native: $(cat "$out/$name.explain" "$out/$name.native.err" | grep -m3 -E 'error|Exception|fsz:' | cut -c1-300)"
+                if ! "$dotnet" "$fsz" build --native "${options[@]}" "${sources[@]}" -o "$out/$name.exe" >"$out/$name.build" 2>"$out/$name.native.err"; then
+                    problem="native: $(cat "$out/$name.build" "$out/$name.native.err" | grep -m3 -E 'error|Exception|fsz:' | cut -c1-300)"
                     break
                 fi
                 (fresh "$name" && FSZ_RC_STATS=1 ${FSZ_RC_CHECK:+valgrind --error-exitcode=99 --leak-check=no -q} "$out/$name.exe" "${arguments[@]}" <"$out/stdin" >"$out/$name.$engine" 2>"$out/$name.$engine.err"; exit $?) 2>/dev/null
@@ -104,10 +104,15 @@ $(head -3 "$out/$name.fsz")"
                 done
                 [ -z "$problem" ] || break
             fi
-            # `// native: explains <text>` lines name what `--explain` has to say
-            if [ $engine = native ]; then
+            # `// native: explains <text>` lines name what `--explain` has to say; asking changes no code
+            if [ $engine = native ] && [ ! -d "$case" ] && grep -q '^// native: explains ' "$case"; then
+                for format in text json; do
+                    "$dotnet" "$fsz" build --native "--explain$([ $format = json ] && echo =json)" "${options[@]}" "${sources[@]}" -o "$out/$name.told" >"$out/$name.$format" 2>/dev/null
+                    cmp -s "$out/$name.exe.ll" "$out/$name.told.ll" || problem="native: another program with --explain"
+                done
+                python3 -I -c 'import json, sys; cells = json.load(open(sys.argv[1]))["cells"]; assert cells and all(c["rung"] and c["because"] for c in cells)' "$out/$name.json" 2>/dev/null || problem="native: --explain=json has no cells with a rung and a reason"
                 while IFS= read -r told; do
-                    grep -qF -- "$told" "$out/$name.explain" || problem="native: --explain does not say '$told'"
+                    grep -qF -- "$told" "$out/$name.text" || problem="native: --explain does not say '$told'"
                 done < <(sed -n 's|^// native: explains ||p' "$case")
                 [ -z "$problem" ] || break
             fi

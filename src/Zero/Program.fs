@@ -1,6 +1,6 @@
 /// fsz build <file.fs>... [-o app.wasm] [--wat]
 /// fsz build --native <file.fs>... [-o app]     a native program with our own memory management, through LLVM
-///                                              (--explain: why it has a cycle collector)
+///                                              (--explain: each cell it makes, its rung and why; --explain=json)
 ///           --trust-proofs    what is proven is not checked again when the program runs
 /// fsz check <file.fs>...      everything the back end cannot compile yet, most frequent first
 ///           --places          each place of each gap, not only the first
@@ -24,11 +24,11 @@ type private Options =
         Native: bool
         TrustProofs: bool
         /// say why the program has what it has at run time
-        Explain: bool
+        Explain: Explain.Format option
     }
 
 let private usage () =
-    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat] [--trust-proofs]\n       fsz build --native <file.fs>... [-o <app>] [--trust-proofs] [--explain]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run [--dir <directory>]... <app.wasm> [argument]..."
+    eprintfn "usage: fsz build <file.fs>... [-o <app.wasm>] [--wat] [--trust-proofs]\n       fsz build --native <file.fs>... [-o <app>] [--trust-proofs] [--explain[=json]]\n       fsz check <file.fs>...   (--define:X and other options of the compiler are passed on)\n       fsz dump <file.fs>...\n       fsz run [--dir <directory>]... <app.wasm> [argument]..."
     2
 
 let rec private parse (options: Options) (arguments: string list) =
@@ -38,7 +38,8 @@ let rec private parse (options: Options) (arguments: string list) =
     | "--wat" :: rest -> parse { options with Wat = true } rest
     | "--native" :: rest -> parse { options with Native = true } rest
     | "--trust-proofs" :: rest -> parse { options with TrustProofs = true } rest
-    | "--explain" :: rest -> parse { options with Explain = true } rest
+    | "--explain" :: rest -> parse { options with Explain = Some Explain.Text } rest
+    | "--explain=json" :: rest -> parse { options with Explain = Some Explain.Json } rest
     | source :: rest when not (source.StartsWith "-") ->
         parse
             { options with
@@ -53,8 +54,10 @@ let private compile
     (start: Compile.Start)
     (computed: int64 array option)
     (trusted: Collections.Generic.HashSet<string> option)
+    (sites: Sites.Sites option)
     =
-    let compiler = Compile.Compiler(program.Globals, ?computed = computed, ?trusted = trusted)
+    let compiler =
+        Compile.Compiler(program.Globals, ?computed = computed, ?trusted = trusted, ?sites = sites)
 
     let lowered =
         compiler.Program(program.Files, start)
@@ -66,6 +69,11 @@ let private compile
         Functions =
             lowered.Functions
             |> List.map (WasmGc.Runtime.Locals.castJoinParams >> WasmGc.Runtime.Locals.resolveLocals)
+            // what the compiler made on its own has a site too; `_start` is left with the constants
+            |> List.map (fun f ->
+                match sites with
+                | Some sites when f.Name <> "_start" -> { f with Body = sites.Mark(Range.range0, f.Body) }
+                | _ -> f)
     }
 
 let private write (path: string) complete =
@@ -83,7 +91,7 @@ let private temporary complete (run: string -> 'T) =
 
 /// builds the guards as a module of their own and runs it: the build fails if one of them does not hold
 let private guard (program: Frontend.Checked) =
-    match temporary (snd (compile program Compile.Start.Guards None None)) Engine.run with
+    match temporary (snd (compile program Compile.Start.Guards None None None)) Engine.run with
     | Ok 0 -> true
     | Ok _ ->
         eprintfn "fsz: the guards of this program do not hold"
@@ -110,7 +118,7 @@ let private evaluate (program: Frontend.Checked) : int64 array option =
         eprintfn "fsz: %s" reason
         None
 
-    match temporary (snd (compile program Compile.Start.Evaluate None None)) (Engine.runReading read) with
+    match temporary (snd (compile program Compile.Start.Evaluate None None None)) (Engine.runReading read) with
     | Ok 0 when scalars.Count <= Comptime.Limit -> Some(scalars.ToArray())
     | Ok 0 -> failed $"the Comptime values consist of more than {Comptime.Limit} scalars"
     | Ok _ -> failed "a Comptime value could not be computed"
@@ -161,7 +169,10 @@ let private build (options: Options) =
         try
             // an engine checks its arrays whatever was proven: only the native program can leave that out
             let trusted = if options.TrustProofs then Some inside else None
-            let compile = compile program Compile.Start.Program
+            // with `--explain` every allocation says where it comes from, which changes nothing else
+            let explained = options.Explain |> Option.filter (fun _ -> options.Native)
+            let sites = explained |> Option.map (fun format -> format, Sites.Sites())
+            let compile computed trusted = compile program Compile.Start.Program computed trusted (Option.map snd sites)
             let compiler, complete = compile None trusted
 
             // the module is compiled again around the values the build computed
@@ -174,7 +185,11 @@ let private build (options: Options) =
             match complete with
             | Some(compiler, complete) when inPlace compiler complete && (not compiler.HasGuards || guard program) ->
                 if options.Native then
-                    Native.build options.Output options.Explain compiler.GrowsOnly complete
+                    let explain emitted =
+                        for format, sites in Option.toList sites do
+                            Explain.report format sites options.Sources emitted complete
+
+                    Native.build options.Output explain compiler.GrowsOnly complete
                 else
                     let complete = Loops.selfTail complete
                     write options.Output complete
@@ -230,7 +245,7 @@ let private check (arguments: string list) =
                 (String.concat " " [ for _, m in shown -> $"{Path.GetFileName m.FileName}:{m.StartLine}" ])
 
         let inPlace () =
-            let compiler, complete = compile checkedProgram Compile.Start.Program None None
+            let compiler, complete = compile checkedProgram Compile.Start.Program None None None
             inPlace compiler complete
 
         if found.Count = 0 && proven && inPlace () then 0 else 1
@@ -271,7 +286,7 @@ let main argv =
                     Wat = false
                     Native = false
                     TrustProofs = false
-                    Explain = false
+                    Explain = None
                 }
                 rest
         with
