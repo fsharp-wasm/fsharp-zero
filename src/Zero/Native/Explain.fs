@@ -6,9 +6,6 @@ module internal FSharp.Zero.Wasm.Explain
 open System
 open System.Collections.Generic
 open System.IO
-open System.Text.Encodings.Web
-open System.Text.Json
-open System.Text.RegularExpressions
 open FSharp.Compiler.Text
 open WasmGc.Core.AST
 open WasmGc.Core.Traverse
@@ -17,22 +14,77 @@ type Format =
     | Text
     | Json
 
-/// an anonymous record, so that the serializer sees its fields
 type Cell =
-    {|
+    {
         File: string
         Line: int
         Column: int
         Function: string
         Type: string
         /// none where the size is known as the program runs
-        Bytes: Nullable<int>
+        Bytes: int voption
         Rung: int
         Discipline: string
         Because: string list
         /// made by code of the base library, not of the program
         Library: bool
-    |}
+    }
+
+/// as much of JSON as the report needs, written without reflection
+type private Value =
+    | Number of int
+    | String of string
+    | Flag of bool
+    | Null
+    | Items of Value list
+    | Members of (string * Value) list
+
+let private quoted (text: string) =
+    let escaped (c: char) =
+        match c with
+        | '"' -> "\\\""
+        | '\\' -> "\\\\"
+        | '\n' -> "\\n"
+        | '\t' -> "\\t"
+        | c when c < ' ' -> "\\u" + (int c).ToString "x4"
+        | c -> string c
+
+    "\"" + String.collect escaped text + "\""
+
+let rec private written (indent: string) (value: Value) : string =
+    let inner = indent + "  "
+
+    let block (opening: string) (closing: string) (parts: string list) =
+        if parts.IsEmpty then
+            opening + closing
+        else
+            let lines = parts |> List.map (fun part -> inner + part) |> String.concat ",\n"
+            $"{opening}\n{lines}\n{indent}{closing}"
+
+    match value with
+    | Number n -> string n
+    | String text -> quoted text
+    | Flag flag -> if flag then "true" else "false"
+    | Null -> "null"
+    | Items items -> block "[" "]" (List.map (written inner) items)
+    | Members members -> block "{" "}" [ for name, v in members -> quoted name + ": " + written inner v ]
+
+let private json (c: Cell) =
+    Members
+        [
+            "file", String c.File
+            "line", Number c.Line
+            "column", Number c.Column
+            "function", String c.Function
+            "type", String c.Type
+            "bytes", (match c.Bytes with
+                      | ValueSome bytes -> Number bytes
+                      | ValueNone -> Null)
+            "rung", Number c.Rung
+            "discipline", String c.Discipline
+            "because", Items(List.map String c.Because)
+            "library", Flag c.Library
+        ]
 
 /// where a value goes
 type private Dest =
@@ -42,9 +94,10 @@ type private Dest =
 
 /// `items_1` was `items` in the source; what the compiler named itself has no name there
 let private spoken (name: string) =
-    let name = Regex.Replace(name, @"(_\d+)+$", "")
+    let name = Cycles.unnumbered name
+    let part (c: char) = Char.IsLetterOrDigit c || c = '_' || c = '\''
 
-    if name <> "" && Regex.IsMatch(name, @"^[\p{L}_][\w']*$") then
+    if name <> "" && (Char.IsLetter name[0] || name[0] = '_') && String.forall part name then
         $"`{name}`"
     else
         "the value taken apart here"
@@ -55,9 +108,18 @@ let private plain (name: string) =
     if name.Contains '<' || name.Contains '`' then
         "a function of the compiler"
     else
-        match Regex.Replace(name.Split('$')[0], @"(@\d+(-\d+)?)|(_\d+)+$", "") with
-        | "" -> "the start of the program"
-        | name -> Regex.Replace(name, @"^([A-Z]\w*?)_[a-z]*$", "$1")
+        // `loop@12-3` is a closure within `loop`
+        let cut = name.Split([| '$'; '@' |])
+        let name = Cycles.unnumbered cut[0]
+        let at = name.LastIndexOf '_'
+
+        if name = "" then
+            "the start of the program"
+        // the library tells its overloads apart by small letters after the name
+        elif at > 0 && Char.IsUpper name[0] && String.forall (fun c -> c >= 'a' && c <= 'z') (name.Substring(at + 1)) then
+            name.Substring(0, at)
+        else
+            name
 
 /// which cells each allocation of a function ends up in: looked at only, or kept by something that outlives it
 let private flows (lends: string -> bool[] voption) (types: WTypeDeclEntry[]) (fn: WFuncDecl) =
@@ -240,6 +302,18 @@ let private reachable (functions: WFuncDecl list) =
 
     found
 
+/// `file` as seen from `directory`, both full paths
+let private relative (directory: string) (file: string) =
+    let parts (path: string) =
+        path.Split([| '/'; '\\' |]) |> List.ofArray |> List.filter ((<>) "")
+
+    let rec apart from into =
+        match from, into with
+        | f :: from, i :: into when f = i -> apart from into
+        | _ -> List.map (fun _ -> "..") from @ into
+
+    apart (parts directory) (parts file) |> String.concat "/"
+
 /// the cells of the program that can be made, and how many constants are made once before it runs
 let private cells (sites: Sites.Sites) (sources: string list) (emitted: Llvm.Emitted) (wmod: WModule) =
     let types = Array.ofList wmod.Types
@@ -270,7 +344,7 @@ let private cells (sites: Sites.Sites) (sources: string list) (emitted: Llvm.Emi
         let escapes, fresh = analysis placed.Function
         let def = types[placed.Type].Def
         let isArray = def.IsArray
-        let size = if isArray then Nullable() else Nullable(emitted.Shapes.Size placed.Type)
+        let size = if isArray then ValueNone else ValueSome(emitted.Shapes.Size placed.Type)
 
         let stack =
             match escapes site with
@@ -302,11 +376,11 @@ let private cells (sites: Sites.Sites) (sources: string list) (emitted: Llvm.Emi
         let file = Path.GetFullPath range.FileName
         let library = not (own.Contains file)
 
-        {|
+        {
             File =
                 if generated then "(generated)"
                 elif library then Path.GetFileName file
-                else Path.GetRelativePath(Environment.CurrentDirectory, file)
+                else relative Environment.CurrentDirectory file
             Line = if generated then 0 else range.StartLine
             Column = if generated then 0 else range.StartColumn + 1
             Function = plain placed.Function
@@ -320,7 +394,7 @@ let private cells (sites: Sites.Sites) (sources: string list) (emitted: Llvm.Emi
             Discipline = discipline
             Because = because
             Library = library
-        |}
+        }
 
     let live = emitted.Cells |> List.filter (fun c -> reached.Contains c.Function)
 
@@ -339,21 +413,13 @@ let report (format: Format) (sites: Sites.Sites) (sources: string list) (emitted
 
     match format with
     | Json ->
-        let options =
-            JsonSerializerOptions(
-                WriteIndented = true,
-                PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-            )
-
-        JsonSerializer.Serialize(
-            {|
-                Cycles = cycles
-                Constants = constants
-                Cells = cells
-            |},
-            options
-        )
+        Members
+            [
+                "cycles", Items(List.map String cycles)
+                "constants", Number constants
+                "cells", Items(List.map json cells)
+            ]
+        |> written ""
         |> printfn "%s"
     | Text ->
         if cycles.IsEmpty then
@@ -366,7 +432,10 @@ let report (format: Format) (sites: Sites.Sites) (sources: string list) (emitted
 
         let show (c: Cell) =
             let at = if c.Line = 0 then c.File else $"{c.File}:{c.Line}:{c.Column}"
-            let size = if c.Bytes.HasValue then $", {c.Bytes.Value} bytes" else ""
+            let size =
+                match c.Bytes with
+                | ValueSome bytes -> $", {bytes} bytes"
+                | ValueNone -> ""
             printfn "%s  %s  %s%s  rung %d %s" at c.Function c.Type size c.Rung c.Discipline
             c.Because |> List.iter (printfn "    %s")
 

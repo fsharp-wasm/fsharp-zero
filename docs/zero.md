@@ -108,6 +108,8 @@ it also found two faults that compiled and then failed at run time: a class with
 `StringComparer.Ordinal`, `Comparer.Create`, `Array.IndexOf` and smaller ones; on the way `String.Join` over elements that are no strings, which trapped, was fixed.
 2026-12-29: 152 kinds at 193 places, after the diagnostic texts (`FSStrings.resx` as a module of `tests/zero/resources/resx.fsx`, their formats by `Wasm.collected`), flexible sequence parameters, `AsyncLocal` and `ThreadLocal`; on the
 way three faults were fixed: the default of a struct was `null`, `Func<'T>.Invoke()` and `Action.Invoke()` returned the delegate itself, and `System.Action` had no type.
+2027-01-02: 152 kinds at 193 places. `--explain` had brought four of its own (156 at 200, with `Regex`, `System.Text.Json` and `Nullable` in `Cycles.fs`, `Explain.fs` and `Sites.fs`); they are written with what fsz
+compiles, and every program gets the same IR and the same report as before.
 The most frequent left: `typeof` (12, most of them to find .NET assemblies on disk: how a compiler without .NET finds its references is open) and the platform (`Regex` 6, `AssemblyName` 4).
 
 `fsz check` on the `Utilities` of the compiler (`src/Compiler/Utilities`, 49 files with `FSComp.fsi` and `FSComp.fs`; `--define:COMPILER --define:FSZ`, the framework defines, `--checknulls+`): the front end checks them. The back end named

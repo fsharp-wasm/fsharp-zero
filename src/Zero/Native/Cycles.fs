@@ -4,8 +4,8 @@
 /// are written only while they are built, never pay.
 module internal FSharp.Zero.Wasm.Cycles
 
+open System
 open System.Collections.Generic
-open System.Text.RegularExpressions
 open WasmGc.Core.AST
 
 /// a reference a value of one type can have to a value of another
@@ -56,7 +56,8 @@ let private components (count: int) (edges: Edge list[]) : int[] =
 /// the edges of a shortest way from `source` to `goal`, each with the type it leaves
 let private path (edges: Edge list[]) (source: int) (goal: int) : (int * Edge) list =
     let reached = Dictionary<int, int * Edge>()
-    let next = Queue [ source ]
+    let next = Queue<int>()
+    next.Enqueue source
 
     while next.Count > 0 && source <> goal && not (reached.ContainsKey goal) do
         let v = next.Dequeue()
@@ -74,16 +75,30 @@ let private path (edges: Edge list[]) (source: int) (goal: int) : (int * Edge) l
 
     back goal []
 
-/// the name a type has in the program: without its number, `List`1_op_ColonColon` as `List.Cons`, the values a
-/// function keeps as `closure`
+let digits (text: string) =
+    text <> "" && Seq.forall Char.IsAsciiDigit text
+
+/// without the numbers that tell instances apart: `name_12_3` is `name`
+let rec unnumbered (name: string) =
+    let at = name.LastIndexOf '_'
+
+    if at > 0 && digits (name.Substring(at + 1)) then
+        unnumbered (name.Substring(0, at))
+    else
+        name
+
+/// `List`1_op_ColonColon_6` as `List.Cons`, the values a function keeps as `closure`
 let readable (name: string) =
-    [ @"_\d+$", ""
-      "op_ColonColon", "Cons"
-      "op_Nil", "Nil"
-      @"`\d+_", "."
-      @"`\d+", ""
-      "^env$", "closure" ]
-    |> List.fold (fun name (pattern: string, by: string) -> Regex.Replace(name, pattern, by)) name
+    let parts = (unnumbered name).Replace("op_ColonColon", "Cons").Replace("op_Nil", "Nil").Split '`'
+
+    // after a backquote come the number of type parameters and, for a case of a union, its name
+    let after (part: string) =
+        let rest = part.TrimStart("0123456789".ToCharArray())
+        if rest.StartsWith "_" then "." + rest.Substring 1 else rest
+
+    match parts[0] + String.concat "" (Seq.map after (Seq.skip 1 parts)) with
+    | "env" -> "closure"
+    | name -> name
 
 /// `Tree_Node`, a case of a union, as `Tree.Node`
 let typeName (types: WTypeDeclEntry[]) (index: int) =
@@ -101,7 +116,7 @@ let fieldName (types: WTypeDeclEntry[]) (index: int) (field: string) =
 
     match field with
     | "[]" -> $"{name}[]"
-    | field when Regex.IsMatch(field, @"^_\d+$") -> $"{name}({field.Substring 1})"
+    | field when field.StartsWith "_" && digits (field.Substring 1) -> $"{name}({field.Substring 1})"
     | field -> $"{name}.{field}"
 
 type Analysis =

@@ -16,7 +16,7 @@ let private Mark = "$at:"
 let (|Site|_|) (e: WExpr) =
     match e with
     | WExpr.Call(name, [ allocation ], _) when name.StartsWith(Mark, StringComparison.Ordinal) ->
-        ValueSome(struct (Int32.Parse(name.AsSpan Mark.Length), allocation))
+        ValueSome(struct (int (name.Substring Mark.Length), allocation))
     | _ -> ValueNone
 
 type Sites() =
