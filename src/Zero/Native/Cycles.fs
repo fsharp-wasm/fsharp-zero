@@ -93,7 +93,6 @@ let typeName (types: WTypeDeclEntry[]) (index: int) =
     | WTypeDef.Struct(_, Some parent) when name.StartsWith(readable types[parent].Name + "_") ->
         let union = readable types[parent].Name
         $"{union}.{name.Substring(union.Length + 1)}"
-    | WTypeDef.Struct _ when name = "closure" -> "closure"
     | _ -> name
 
 /// a field or an element of it: `Cache.Last`, `Option.Some(0)`, `array[]`
