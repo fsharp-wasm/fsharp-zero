@@ -68,7 +68,11 @@ let private compile
     { lowered with
         Functions =
             lowered.Functions
-            |> List.map (WasmGc.Runtime.Locals.castJoinParams >> WasmGc.Runtime.Locals.resolveLocals)
+            |> List.map (
+                WasmGc.Runtime.Locals.castJoinParams
+                >> Unbox.functions lowered.Types
+                >> WasmGc.Runtime.Locals.resolveLocals
+            )
             // what the compiler made on its own has a site too; `_start` is left with the constants
             |> List.map (fun f ->
                 match sites with

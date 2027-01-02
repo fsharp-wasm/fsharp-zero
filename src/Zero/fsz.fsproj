@@ -43,6 +43,7 @@
     <Compile Include="Prover.fs" />
     <Compile Include="Contracts.fs" />
     <Compile Include="Sites.fs" />
+    <Compile Include="Unbox.fs" />
     <Compile Include="Compile.fs" />
     <Compile Include="Native/Ownership.fs" />
     <Compile Include="Native/Borrow.fs" />

@@ -20,8 +20,8 @@ Each value sits on the highest rung that can be proven. A rung is never chosen o
 
 | # | discipline | holds when | cost at run time | demand it with | state |
 | --- | --- | --- | --- | --- | --- |
-| 0 | **none**: registers, unboxed, no cell | scalars, cases without fields, small immutable records, tuples and options that do not escape into a field | nothing | `[<NoAlloc>]` | cases without fields: done; the rest open |
-| 1 | **static**: built by the compiler, never freed | immutable values known at build time (`[<Comptime>]` computes them) | nothing | | open |
+| 0 | **none**: registers, unboxed, no cell | scalars, cases without fields, small immutable records, tuples and options that do not escape into a field | nothing | `[<NoAlloc>]` | cases without fields; cells only read through their local: done. Returned and stored ones: open |
+| 1 | **static**: built by the compiler, never freed | immutable values known at build time (`[<Comptime>]` computes them) | nothing | | texts, cases without fields, closures that capture nothing: made once at start. Data with constant fields: open |
 | 2 | **stack** | does not outlive its function | frame | `[<NoAlloc>]` | open |
 | 3 | **region**: freed at once | does not outlive a scope the compiler can name | a bump, one free | `[<Region>]` | open |
 | 4 | **unique**: freed at its last use | exactly one owner, known statically | a free, no test | | open |
@@ -117,7 +117,7 @@ Each step ends with a measurement or a gate, not with a feature list.
 | --- | --- | --- |
 | 1 | The benchmark set, with the other languages; regressions fail a gate | table above extended, numbers in the tree. **Done 2027-01-01** but for Koka and Lean 4 |
 | 2 | `--explain` for every allocation site, text and JSON | each cell of the two programs has a rung and a reason. **Done 2027-01-01** |
-| 3 | Rungs 0 and 1: unboxed records, tuples, options; static values | allocations of the cases fall; same output |
+| 3 | Rungs 0 and 1: unboxed records, tuples, options; static values | allocations of the cases fall; same output. **Partly 2027-01-02**, see below |
 | 4 | Reuse across calls (reuse tokens), `{ r with }`, the other list, `Seq` and `Map` functions | `[<InPlace>]` holds through a call |
 | 5 | Escape analysis: stack, then regions; the `arena` profile | `trees` without a free per node |
 | 6 | Budgeted freeing, cycle collection in slices | longest pause measured and bounded |
@@ -125,6 +125,11 @@ Each step ends with a measurement or a gate, not with a feature list.
 | 8 | Threads: the shared flag, atomic counts from then on | no atomic operation in a single-threaded program |
 | 9 | Data layout | array kernel measured before and after |
 | 10 | Linear-memory WebAssembly through LLVM | the native gates run in a Wasm engine |
+
+**Step 3 so far** (2027-01-02, both targets; [Unbox.fs](../src/Zero/Unbox.fs)): a record, tuple, option or union case that is only read through the local that holds it is not made, its fields are locals; and a
+closure that captures nothing is made once, as under .NET. Native cells allocated by the benchmarks: `rbtree` 41.7 → 22.3 million (its `match color, left, key, right with` made a tuple each step, which .NET does
+not), `server` 200 000 fewer, `lists` 299 fewer, the other four the same. Open: tuples and options a function returns (`let q, r = divRem a b`), values built in the branches of an `if`, options of references as
+`null`, and data with constant fields, where sharing one instance would change what `ReferenceEquals` says.
 
 ## What the notes proposed and this concept does differently
 

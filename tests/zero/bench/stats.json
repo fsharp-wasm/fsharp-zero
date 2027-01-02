@@ -6,13 +6,13 @@
     "walked": 15006000
   },
   "lists": {
-    "allocated": 101272,
+    "allocated": 100973,
     "live": 0,
     "reused": 90000002,
     "walked": 0
   },
   "rbtree": {
-    "allocated": 41739838,
+    "allocated": 22254157,
     "live": 0,
     "reused": 1000002,
     "walked": 0
@@ -24,7 +24,7 @@
     "walked": 0
   },
   "server": {
-    "allocated": 27875295,
+    "allocated": 27675296,
     "live": 0,
     "reused": 200002,
     "walked": 0

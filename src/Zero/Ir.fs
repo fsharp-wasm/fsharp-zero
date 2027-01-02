@@ -136,6 +136,10 @@ type ModuleBuilder() =
     member this.Case(index: int, tag: int, ty: WType) =
         this.Constant($"case:{index}:{tag}", "case", ty, fun () -> WExpr.StructNew(index, [ i32 tag ], ty))
 
+    /// A closure that captures nothing: one instance, as under .NET
+    member this.Static(code: string, envType: int, ty: WType) =
+        this.Constant($"closure:{code}", "closure", ty, fun () -> WExpr.StructNew(envType, [ WExpr.FuncRef code ], ty))
+
     /// The statements that make the constants
     member _.ConstantInits =
         [ for name, value in constants.Values -> WExpr.GlobalSet(name, value) ]

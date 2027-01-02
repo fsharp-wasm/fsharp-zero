@@ -680,7 +680,11 @@ type Compiler
                 fun bound arguments -> body bound arguments.Head
             )
 
-        WExpr.StructNew(envType, WExpr.FuncRef code :: captures, WType.Ref(AnyFnTypeIdx, true))
+        let reference = WType.Ref(AnyFnTypeIdx, true)
+
+        match captures with
+        | [] -> ir.Static(code, envType, reference)
+        | _ -> WExpr.StructNew(envType, WExpr.FuncRef code :: captures, reference)
 
     /// A closure for `first -> second -> result`.  `body` takes both arguments; applied to one, the closure
     /// keeps itself and that argument and calls the body when the second arrives
