@@ -52,7 +52,22 @@ module Spans =
         if isNull text && start = 0 && length = 0 then Array.zeroCreate<char> 0
         else Wasm.asChars (text.Substring(start, length))
 
+    let New_x (array: 'T[]) : 'T[] = if isNull array then [||] else array
     let get_Length_ (span: 'T[]) = span.Length
+    let get_Item_i (span: 'T[]) (at: int) = span[at]
+    let ToArray_ (span: 'T[]) = span[0 .. span.Length - 1]
+
+    // a span is an array, so a part of one is a copy
+    let Slice_ii (span: 'T[]) (start: int) (length: int) : 'T[] =
+        if start < 0 || length < 0 || length > span.Length - start then
+            raise (System.ArgumentOutOfRangeException("start", "Specified argument was out of the range of valid values."))
+
+        span[start .. start + length - 1]
+
+    let Slice_i (span: 'T[]) (start: int) = Slice_ii span start (span.Length - start)
+    let New_xii (array: 'T[]) (start: int) (length: int) = Slice_ii (New_x array) start length
+    // of characters, the only spans whose text F# code asks for
+    let ToString_ (span: char[]) = System.String span
     let get_IsEmpty_ (span: 'T[]) = span.Length = 0
 
     let private matches (span: 'T[]) (other: 'T[]) =
@@ -74,13 +89,27 @@ module Spans =
 
         if i < span.Length then i else -1
 
-    let IndexOfAnyExcept_px (span: 'T[]) (value: 'T) =
+    /// where the first element is that `skipped` does not hold for, or the length
+    let private leading (span: 'T[]) (skipped: 'T -> bool) =
         let mutable i = 0
 
-        while i < span.Length && span[i] = value do
+        while i < span.Length && skipped span[i] do
             i <- i + 1
 
-        if i < span.Length then i else -1
+        i
+
+    let private found (span: 'T[]) (at: int) = if at < span.Length then at else -1
+    let private among (values: 'T[]) (value: 'T) = IndexOf_px values value >= 0
+
+    let IndexOfAnyExcept_px (span: 'T[]) (value: 'T) = found span (leading span ((=) value))
+    let IndexOfAnyExcept_pxx (span: 'T[]) (first: 'T) (second: 'T) = found span (leading span (fun x -> x = first || x = second))
+    let IndexOfAnyExcept_pp (span: 'T[]) (values: 'T[]) = found span (leading span (among values))
+
+    let private from (span: 'T[]) (start: int) = Slice_i span start
+    let TrimStart_px (span: 'T[]) (value: 'T) = from span (leading span ((=) value))
+    // .NET has its own overload for characters
+    let TrimStart_pc (span: char[]) (value: char) = TrimStart_px span value
+    let TrimStart_pp (span: 'T[]) (values: 'T[]) = from span (leading span (among values))
 
     let LastIndexOfAnyExcept_px (span: 'T[]) (value: 'T) =
         let mutable i = span.Length - 1

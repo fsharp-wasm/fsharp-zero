@@ -423,6 +423,8 @@ let private libraryTypes =
         "System.Collections.Generic.HashSet`1", "HashSet`1", "HashSets"
         "System.Collections.Generic.Queue`1", "Queue`1", "Queues"
         "System.Collections.Generic.Stack`1", "Stack`1", "Stacks"
+        "System.Collections.Generic.LinkedList`1", "LinkedList`1", "LinkedLists"
+        "System.Collections.Generic.LinkedListNode`1", "LinkedListNode`1", "LinkedListNodes"
         "System.Text.StringBuilder", "StringBuilder", "StringBuilders"
         "System.Lazy`1", "Deferred`1", "Deferreds"
         "System.Threading.ThreadLocal`1", "Deferred`1", "ThreadLocals"
@@ -2263,6 +2265,7 @@ type Compiler
                 | "System.StringSplitOptions" -> "i"
                 | "System.Collections.Generic.IEnumerable`1" -> "q"
                 | "System.ReadOnlySpan`1" -> "p"
+                | "System.Collections.Generic.LinkedListNode`1" -> "n"
                 | "System.Collections.Generic.IEqualityComparer`1" -> "e"
                 | "System.Collections.Generic.IComparer`1" -> "o"
                 | "System.Comparison`1"
@@ -3595,6 +3598,8 @@ type Compiler
                 match stripDebugPoints value with
                 | Expr.Op(TOp.LValueOp(LAddrOf _, vref), _, [], _) when isByrefTy g v.Type && not vref.IsMutable ->
                     destByrefTy g v.Type
+                // what a read-only span hands out by reference is the element: nothing is written through it
+                | Expr.Op(TOp.ILCall _, _, _, _) when isInByrefTy g v.Type -> destByrefTy g v.Type
                 | _ -> v.Type
 
             let compiled, declared =
@@ -4643,6 +4648,13 @@ type Compiler
             this.Hole(hole, types.Head, value, m)
         | _ when (this.MethodModule(method, types)).IsSome ->
             this.LibraryMethod((this.MethodModule(method, types)).Value, method, types, result, values, m)
+        // a read-only span of characters is its text, asked through `Object.ToString` too
+        | ("System.Object" | "System.ValueType"), "ToString", [ value ] when
+            (match stripTyEqns g types.Head with
+             | TType_app(tcref, [ element ], _) -> fullName tcref = "System.ReadOnlySpan`1" && typeEquiv g element g.char_ty
+             | _ -> false)
+            ->
+            this.Library("Spans", "ToString_", [], [ value ])
         | ("System.Object" | "System.ValueType"), "ToString", [ value ] -> printer.Text(m, types.Head, value)
         // `x.CompareTo y` of a number or a string is `compare x y`
         | ("System.SByte" | "System.Byte" | "System.Int16" | "System.UInt16" | "System.Int32" | "System.UInt32" | "System.Int64" | "System.UInt64" | "System.Char" | "System.Boolean" | "System.String"),

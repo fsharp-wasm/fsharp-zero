@@ -38,6 +38,27 @@ type Stack<'T> = { Pile: ResizeArray<'T> }
 
 type StringBuilder = { Buffer: ResizeArray<char> }
 
+/// classes, because a node and a list are equal only to themselves
+type LinkedListNode<'T> =
+    val mutable Item: 'T
+    val mutable Before: LinkedListNode<'T>
+    val mutable After: LinkedListNode<'T>
+    /// the list that holds the node, if one does
+    val mutable Owner: LinkedList<'T>
+
+    new(item: 'T) =
+        { Item = item
+          Before = Unchecked.defaultof<_>
+          After = Unchecked.defaultof<_>
+          Owner = Unchecked.defaultof<_> }
+
+and LinkedList<'T> =
+    val mutable Head: LinkedListNode<'T>
+    val mutable Tail: LinkedListNode<'T>
+    val mutable Size: int
+
+    new() = { Head = Unchecked.defaultof<_>; Tail = Unchecked.defaultof<_>; Size = 0 }
+
 type Deferred<'T> =
     { mutable Done: 'T option
       mutable Make: unit -> 'T }
@@ -554,6 +575,137 @@ module Queues =
 
         for i in queue.Size - 1 .. -1 .. 0 do
             result <- queue.Ring.[at queue i] :: result
+
+        result
+
+module LinkedListNodes =
+    let New_x (value: 'T) = LinkedListNode<'T> value
+    let get_Value_ (node: LinkedListNode<'T>) = node.Item
+    let set_Value_x (node: LinkedListNode<'T>) (value: 'T) = node.Item <- value
+    let get_Next_ (node: LinkedListNode<'T>) = node.After
+    let get_Previous_ (node: LinkedListNode<'T>) = node.Before
+    let get_List_ (node: LinkedListNode<'T>) = node.Owner
+
+module LinkedLists =
+    let private absent (node: LinkedListNode<'T>) = isNull (box node)
+
+    /// `node` is in no list
+    let private free (node: LinkedListNode<'T>) =
+        if absent node then nullArg "node"
+        if not (isNull (box node.Owner)) then invalidOp "The LinkedList node already belongs to a LinkedList."
+
+    /// `node` is in `list`
+    let private own (list: LinkedList<'T>) (node: LinkedListNode<'T>) =
+        if absent node then nullArg "node"
+
+        if not (obj.ReferenceEquals(node.Owner, list)) then
+            invalidOp "The LinkedList node does not belong to current LinkedList."
+
+    /// puts a free `node` between two neighbours, either of which may be none
+    let private link (list: LinkedList<'T>) (before: LinkedListNode<'T>) (node: LinkedListNode<'T>) (after: LinkedListNode<'T>) =
+        node.Before <- before
+        node.After <- after
+        node.Owner <- list
+
+        if absent before then list.Head <- node else before.After <- node
+        if absent after then list.Tail <- node else after.Before <- node
+        list.Size <- list.Size + 1
+
+    let private unlink (list: LinkedList<'T>) (node: LinkedListNode<'T>) =
+        let before, after = node.Before, node.After
+        if absent before then list.Head <- after else before.After <- after
+        if absent after then list.Tail <- before else after.Before <- before
+        node.Before <- Unchecked.defaultof<_>
+        node.After <- Unchecked.defaultof<_>
+        node.Owner <- Unchecked.defaultof<_>
+        list.Size <- list.Size - 1
+
+    let get_Count_ (list: LinkedList<'T>) = list.Size
+    let get_First_ (list: LinkedList<'T>) = list.Head
+    let get_Last_ (list: LinkedList<'T>) = list.Tail
+
+    let AddFirst_n (list: LinkedList<'T>) (node: LinkedListNode<'T>) =
+        free node
+        link list Unchecked.defaultof<_> node list.Head
+
+    let AddLast_n (list: LinkedList<'T>) (node: LinkedListNode<'T>) =
+        free node
+        link list list.Tail node Unchecked.defaultof<_>
+
+    let AddBefore_nn (list: LinkedList<'T>) (next: LinkedListNode<'T>) (node: LinkedListNode<'T>) =
+        own list next
+        free node
+        link list next.Before node next
+
+    let AddAfter_nn (list: LinkedList<'T>) (previous: LinkedListNode<'T>) (node: LinkedListNode<'T>) =
+        own list previous
+        free node
+        link list previous node previous.After
+
+    /// the overloads that take a value make its node and give it back
+    let private added (value: 'T) (add: LinkedListNode<'T> -> unit) =
+        let node = LinkedListNode<'T> value
+        add node
+        node
+
+    let AddFirst_x (list: LinkedList<'T>) (value: 'T) = added value (AddFirst_n list)
+    let AddLast_x (list: LinkedList<'T>) (value: 'T) = added value (AddLast_n list)
+    let AddBefore_nx (list: LinkedList<'T>) (next: LinkedListNode<'T>) (value: 'T) = added value (AddBefore_nn list next)
+    let AddAfter_nx (list: LinkedList<'T>) (previous: LinkedListNode<'T>) (value: 'T) = added value (AddAfter_nn list previous)
+
+    let New_ () = LinkedList<'T>()
+
+    let New_q (items: Sequence<'T>) =
+        let list = LinkedList<'T>()
+
+        for item in Sequences.toArray items do
+            AddLast_x list item |> ignore
+
+        list
+
+    let private findFrom (start: LinkedListNode<'T>) (step: LinkedListNode<'T> -> LinkedListNode<'T>) (value: 'T) =
+        let mutable node = start
+
+        while not (absent node) && not (Unchecked.equals node.Item value) do
+            node <- step node
+
+        node
+
+    let Find_x (list: LinkedList<'T>) (value: 'T) = findFrom list.Head (fun node -> node.After) value
+    let FindLast_x (list: LinkedList<'T>) (value: 'T) = findFrom list.Tail (fun node -> node.Before) value
+    let Contains_x (list: LinkedList<'T>) (value: 'T) = not (absent (Find_x list value))
+
+    let Remove_n (list: LinkedList<'T>) (node: LinkedListNode<'T>) =
+        own list node
+        unlink list node
+
+    let Remove_x (list: LinkedList<'T>) (value: 'T) =
+        let node = Find_x list value
+
+        if absent node then
+            false
+        else
+            unlink list node
+            true
+
+    let private removeEnd (list: LinkedList<'T>) (node: LinkedListNode<'T>) =
+        if absent node then invalidOp "The LinkedList is empty."
+        unlink list node
+
+    let RemoveFirst_ (list: LinkedList<'T>) = removeEnd list list.Head
+    let RemoveLast_ (list: LinkedList<'T>) = removeEnd list list.Tail
+
+    let Clear_ (list: LinkedList<'T>) =
+        while list.Size > 0 do
+            unlink list list.Head
+
+    let items (list: LinkedList<'T>) : 'T list =
+        let mutable node = list.Tail
+        let mutable result = []
+
+        while not (absent node) do
+            result <- node.Item :: result
+            node <- node.Before
 
         result
 
