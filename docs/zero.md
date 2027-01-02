@@ -73,8 +73,8 @@ Gates (2027-01-02, linux-x64, Node 22.24.0 and Wasmtime 51.0.0):
 
 | gate | what it shows | result |
 | --- | --- | --- |
-| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 103 of 103 |
-| `ENGINES=native FSZ_RC_CHECK=1 tests/zero/wasm/run.sh tests/zero/wasm/cases/*` | the same as native programs, under valgrind; nothing left allocated, cycles included | 81 of 83 (two need files) |
+| `tests/zero/wasm/run.sh` | each case prints the same and exits the same under .NET and as WasmGC; `rejected/` must not build | 104 of 104 |
+| `ENGINES=native FSZ_RC_CHECK=1 tests/zero/wasm/run.sh tests/zero/wasm/cases/*` | the same as native programs, under valgrind; nothing left allocated, cycles included | 82 of 84 (two need files) |
 | `tests/zero/wasm/sandbox.sh` | `fsz run` reaches the working directory and `--dir` only: absolute paths, `..`, links out, on Node and Wasmtime | 4 of 4 |
 | `tests/zero/wasm/libraries.sh` | the libraries of `fsharp-wasm-core`, 65 files with their test suites and their own test framework | 339 of 339 tests |
 | `tests/zero/wasm/graphics.sh` | the test programs of `fsharp-wasm-graphics` that need no host library, compared with .NET | 6 of 6 |
