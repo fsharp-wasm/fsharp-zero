@@ -128,7 +128,8 @@ Each step ends with a measurement or a gate, not with a feature list.
 
 **Step 3 so far** (2027-01-02, both targets; [Unbox.fs](../src/Zero/Unbox.fs)): a record, tuple, option or union case that is only read through the local that holds it is not made, its fields are locals; and a
 closure that captures nothing is made once, as under .NET. Native cells allocated by the benchmarks: `rbtree` 41.7 → 22.3 million (its `match color, left, key, right with` made a tuple each step, which .NET does
-not), `server` 200 000 fewer, `lists` 299 fewer, the other four the same. Open: tuples and options a function returns (`let q, r = divRem a b`), values built in the branches of an `if`, options of references as
+not), `server` 200 000 fewer, `lists` 299 fewer, the other four the same. In time, measured with and without the pass side by side, best of 5: `rbtree` native 1.64 → 1.52 s and
+Wasmtime 28.7 → 17.7 s, Node unchanged; `server` unchanged. The tables above are from before this step. Open: tuples and options a function returns (`let q, r = divRem a b`), values built in the branches of an `if`, options of references as
 `null`, and data with constant fields, where sharing one instance would change what `ReferenceEquals` says.
 
 ## What the notes proposed and this concept does differently
